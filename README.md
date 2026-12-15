@@ -4,15 +4,17 @@
 
 **跨境独立站运营系统 · Multi-Agent 架构设计**
 
-个人阶段项目　｜　接口契约、协作协议与离线原型
+个人阶段项目　｜　类型契约、Agent 协作与 MQ 异步通知
 
-[架构设计](openspec/changes/add-storefront-ops-showcase/design.md) · [接口声明](contracts/ports.pyi) · [数据样本](examples/cup-450.json) · [事件样本](examples/review-requested.v1.json) · [验收记录](openspec/changes/add-storefront-ops-showcase/tasks.md)
+[系统架构](#系统架构) · [MQ 异步审核通知](#mq-异步审核通知) · [Python 接口契约](#python-接口契约) · [指标口径](#数据约束与指标口径) · [验证范围](#验证范围)
 
 </div>
 
 ## 项目范围
 
-Cupdesk 将独立站运营拆分为四个 Agent，定义各自的输入输出、共享事实的访问权限，以及跨模块引用与异步通知的边界。项目以独立创作的虚构商品 `CUP-450` 为统一标识，全部数据为合成样本。
+Cupdesk 围绕四个 Agent 设计了三种协作边界。**A2A** 负责候选素材的任务交接，**MCP** 限定商品事实的只读访问，**MQ** 将方案保存与审核通知解耦。四个模块通过商品编号关联，各自保留独立的输入、输出与状态。
+
+本阶段以虚构商品 `CUP-450` 为例，所有文案与数据均为独立编写的合成样本。
 
 - **已实现**　HTML / CSS 离线工作台，使用相对链接和原生 `details` / `summary`。无构建步骤、JavaScript 或运行时网络依赖。
 - **静态契约**　Python 类型声明、JSON 输入输出、版本化事件样本与停用的集成配置。类型声明不执行运行时校验。
@@ -29,7 +31,8 @@ flowchart LR
     G("LangGraph 编排<br/>LangChain · DashScope")
     G -.-> C("内容 Agent")
     C -. A2A .-> A("投放 Agent")
-    A -. MQ .-> Q("审核收件箱")
+    A -.-> M("MQ<br/>审核通知队列")
+    M -.-> Q("审核收件箱")
     G -.-> S("客服 Agent")
     S -. MCP .-> F("只读商品事实")
     G -.-> N("数分 Agent")
@@ -47,6 +50,8 @@ flowchart LR
   classDef service fill:#f4f6fb,stroke:#b7bfd4,color:#2a3452
   style proposal fill:transparent,stroke:#99a3b9,stroke-dasharray:5 4
   style offline fill:transparent,stroke:#8178df
+  classDef queue fill:#fff3d7,stroke:#c18a25,color:#704111
+  class M queue
   class G,Q,F,W service
   class B,H,CSS local
   class C,S,A,N agent
@@ -54,17 +59,76 @@ flowchart LR
 
 **实线**表示本地文件依赖，**虚线**表示拟议的服务调用或消息传递。两区没有运行时调用。HTML 内嵌样本摘录，浏览器不读取 Python、JSON 或集成配置。
 
-### 组件职责
+### 协作边界
 
-| 设计层 | 拟用组件 | 职责与边界 |
+| 协作边界 | 参与方 | 输入 | 输出与约束 |
+| --- | --- | --- | --- |
+| A2A · 任务交接 | 内容 Agent → 投放 Agent | 候选稿 `COPY-DE-02` 及商品编号 | `ads.input.copy_id` 引用 `content.output.copy_id`，素材交接不改变审核状态 |
+| MCP · 只读工具 | 客服 Agent → 商品事实工具 | `lookup_facts(sku)`，样本参数为 `CUP-450` | 返回按事实编号索引的记录，`support.output.reply.fact_id` 引用 `FACT-CARE` |
+| MQ · 异步通知 | 投放模块 → 审核收件箱 | `ReviewRequested` 事件 | 按 `event_id` 去重，通知仅用于创建待审记录 |
+
+以上为业务层交换约定，未进行正式协议接入或兼容性验证。
+
+## MQ 异步审核通知
+
+**设计取舍**　保存方案只依赖预算校验与本地事务。若同步调用审核服务，收件箱短时不可用就会阻塞方案提交。引入队列后，投放模块可在本地事务提交后返回 `pending_review`，审核记录稍后可见。代价是两端存在一致性延迟，消费端需要处理重复消息。
+
+> **实现边界**　仓库提供事件类型声明和一份静态载荷。以下为拟议的可靠投递设计，未部署消息队列，未运行生产者或消费者。
+
+### 事件契约
+
+日预算上限为 40 欧元。35 欧元的方案 `PLAN-DE-02` 引用候选素材 `COPY-DE-02`，对应一条审核请求。45 欧元的反例在预算校验阶段被拦截，不生成待审事件。
+
+[事件样本](examples/review-requested.v1.json)与 `ReviewRequested` 的六个字段一致。协议版本由整数 `version` 标识。
+
+```json
+{
+  "event_id": "EVT-DE-02",
+  "event_type": "ad_plan.review_requested",
+  "version": 1,
+  "sku": "CUP-450",
+  "copy_id": "COPY-DE-02",
+  "plan_id": "PLAN-DE-02"
+}
+```
+
+`FACT-CARE` → `COPY-DE-02` → `PLAN-DE-02` → `EVT-DE-02` 是静态引用链。前三个编号分别定位事实、素材和方案，最后一个编号标识本次通知。重试或重放同一通知时保留原 `event_id`。
+
+### 投递时序
+
+拟采用事务发件箱（Transactional Outbox）。投放模块把方案和待发事件写入同一个 MySQL 事务，提交后再异步投递。这样即使进程在提交后、发布前中断，恢复时仍能找到待发事件。
+
+```mermaid
+sequenceDiagram
+  participant P as 投放模块
+  participant D as MySQL
+  participant Q as MQ
+  participant C as 审核收件箱
+  P->>D: 同一事务写入待审方案与待发事件
+  D-->>P: 提交成功
+  P->>D: 异步读取待发事件
+  D-->>P: EVT-DE-02
+  P->>Q: 发布审核请求
+  Q-->>P: 确认接收
+  P->>D: 更新事件发送状态
+  Q->>C: 交付审核请求
+  C->>D: 按 event_id 唯一约束写入待审记录
+  D-->>C: 记录已提交或已存在
+  C-->>Q: 确认消费（ACK）
+```
+
+**队列接收、消费完成、人工审核是三个独立状态。** 发布确认只表示 MQ 已接收消息，消费确认只表示待审记录已持久化。两者都不能将方案改为审核通过，也不触发广告投递。
+
+### 故障处理与幂等性
+
+设计目标为至少一次投递。重复消息允许到达，审核收件箱按 `event_id` 建立唯一约束，将同一事件的业务结果限制为一条待审记录。
+
+| 故障窗口 | 处理策略 | 预期结果 |
 | --- | --- | --- |
-| 编排与推理 | LangGraph、LangChain、DashScope | LangGraph 管理任务状态和证据不足时的分支，LangChain 适配工具与结构化输出，DashScope 提供模型调用入口 |
-| 知识检索 | MySQL、Milvus | MySQL 保存商品事实与版本。Milvus 检索跨语种候选资料，引用前按商品编号、部件和出处核对 |
-| 会话状态 | LangGraph Checkpointer、Redis Cluster | Checkpointer 记录会话恢复点，Redis Cluster 暂存当前商品和待核实项 |
-| 指标依赖 | MySQL、Neo4j | MySQL 保存周汇总和统计口径，Neo4j 表达指标与来源字段的依赖。页面不生成或执行 SQL |
-| 渠道适配 | Google Ads、Meta、TikTok Marketing API | Google Ads 用于定义搜索广告样本，另两项仅保留适配位置，均无授权或投递实现 |
-
-[集成配置](config/integrations.example.json)中的依赖统一设置为 `enabled: false`，`endpoint` 为空，`credential_env` 只保存环境变量名。
+| 本地事务提交后，MQ 暂时不可用 | 保留待发事件，按退避策略重试 | 方案保持待审，通知可恢复 |
+| MQ 已接收，发布确认丢失或发送状态未更新 | 使用原事件编号重新投递 | 消费端可识别重复事件 |
+| 收件箱写入成功，消费确认丢失 | 再次收到消息时核对已提交记录，确认同一事件后返回 ACK | 不重复创建待审记录 |
+| 载荷版本不支持，或消费重试耗尽 | 隔离至死信队列，排查后按原事件编号重放 | 保留失败上下文，避免无限重试 |
 
 ## Python 接口契约
 
@@ -78,28 +142,17 @@ flowchart LR
 | `explain_metrics` | `AnalyticsInput` | `AnalyticsOutput` | `analytics` 使用两条 `Week` 记录，输出变化量与待核查假设，状态限定为 `descriptive_only` |
 | `lookup_facts` | `sku: str` | `Facts` | 按 `product.sku` 查询 `facts`，不提供写入接口 |
 
-## 协作协议与事件语义
+## 依赖与组件职责
 
-| 协作边界 | 参与方 | 输入 | 输出与约束 |
-| --- | --- | --- | --- |
-| A2A · 任务交接 | 内容 Agent → 投放 Agent | 候选稿 `COPY-DE-02` 及商品编号 | `ads.input.copy_id` 引用 `content.output.copy_id`，素材交接不改变审核状态 |
-| MCP · 只读工具 | 客服 Agent → 商品事实工具 | `lookup_facts(sku)`，样本参数为 `CUP-450` | 返回按事实编号索引的记录，`support.output.reply.fact_id` 引用 `FACT-CARE` |
-| MQ · 异步通知 | 投放模块 → 审核收件箱 | `ReviewRequested` 事件 | 拟由收件箱按 `event_id` 去重，同一事件只产生一条待审记录 |
+| 设计层 | 拟用组件 | 职责与边界 |
+| --- | --- | --- |
+| 编排与推理 | LangGraph、LangChain、DashScope | LangGraph 管理任务状态和证据不足时的分支，LangChain 适配工具与结构化输出，DashScope 提供模型调用入口 |
+| 知识检索 | MySQL、Milvus | MySQL 保存商品事实与版本。Milvus 检索跨语种候选资料，引用前按商品编号、部件和出处核对 |
+| 会话状态 | LangGraph Checkpointer、Redis Cluster | Checkpointer 记录会话恢复点，Redis Cluster 暂存当前商品和待核实项 |
+| 指标依赖 | MySQL、Neo4j | MySQL 保存周汇总和统计口径，Neo4j 表达指标与来源字段的依赖。页面不生成或执行 SQL |
+| 渠道适配 | Google Ads、Meta、TikTok Marketing API | Google Ads 用于定义搜索广告样本，另两项仅保留适配位置，均无授权或投递实现 |
 
-[review-requested.v1.json](examples/review-requested.v1.json) 定义一份业务载荷。以上示例未进行协议接入或兼容性验证，不作为正式协议报文。
-
-```json
-{
-  "event_id": "EVT-DE-02",
-  "event_type": "ad_plan.review_requested",
-  "version": 1,
-  "sku": "CUP-450",
-  "copy_id": "COPY-DE-02",
-  "plan_id": "PLAN-DE-02"
-}
-```
-
-`FACT-CARE` → `COPY-DE-02` → `PLAN-DE-02` → `EVT-DE-02` 表示静态引用关系。方案状态为 `pending_review`，消息未发出，审核与广告投递均未执行。
+[集成配置](config/integrations.example.json)中的依赖统一设置为 `enabled: false`，`endpoint` 为空，`credential_env` 只保存环境变量名。
 
 ## 数据约束与指标口径
 
