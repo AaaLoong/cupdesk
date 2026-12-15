@@ -2,38 +2,83 @@
 
 # Cupdesk
 
-**跨境独立站运营系统 · Multi-Agent 架构设计**
+**跨境独立站运营 · Multi-Agent 最小工作流**
 
-个人阶段项目　｜　状态编排、证据检索、跨 Agent 协作与可靠通知
+Python · LangGraph · RabbitMQ · OpenAI Responses API
 
-[LangGraph](#langgraph-状态编排) · [RAG / Milvus](#rag-与-milvus-证据检索) · [A2A](#a2a-任务交接) · [MCP](#mcp-只读工具) · [MQ](#mq-异步审核通知)
+[运行方式](#运行方式) · [执行图](#执行图) · [核心代码](cupdesk/) · [测试用例](tests/test_workflow.py) · [验证范围](#验证范围)
 
-[Python 契约](#python-接口契约) · [模型调用](#langchain-与-dashscope-结构化生成) · [存储与恢复](#mysql-与-redis-cluster-状态管理) · [指标血缘](#neo4j-指标血缘) · [渠道适配](#广告渠道适配) · [LangSmith](#langsmith-评测设计)
+[LangGraph](#langgraph-状态编排) · [RAG](#rag-与-milvus-证据检索) · [A2A](#a2a-任务交接) · [MCP](#mcp-只读工具) · [RabbitMQ](#mq-异步审核通知) · [模型调用](#openai-结构化生成)
 
 </div>
 
 ## 项目范围
 
-Cupdesk 将独立站运营拆分为内容、客服、投放和数分四个 Agent。四者共享商品编号，各自拥有独立的任务状态。架构围绕两条路径展开。
+Cupdesk 是一个以德国市场虚构商品 `CUP-450` 为例的个人阶段项目。Python 工作流在单个进程中执行内容、客服、投放和数分四个节点，演示候选稿交接、证据不足时的人工交接、预算拦截及独立指标复算。
 
-| 设计问题 | 数据流 | 关键约束 |
+| 层次 | 实现状态 |
+| --- | --- |
+| [LangGraph 工作流](cupdesk/workflow.py) | 可运行。通过局部状态更新、节点依赖和条件边组织执行，默认采用规则和模板 |
+| [OpenAI 适配器](cupdesk/model.py) | 可选。仅内容节点调用官方 Responses API，限制模型可返回的德语措辞 |
+| [RabbitMQ 适配器](cupdesk/rabbitmq.py) | 可选。独占临时队列、发布确认、消费 ACK、单次运行内按事件编号防重 |
+| [离线工作台](web/) | 四个独立 HTML 页面，显示固定样本，不调用 Python 进程 |
+| 扩展设计 | A2A、MCP、向量检索、数据库、持久化检查点、事务发件箱、渠道投递与在线评测均未接入 |
+
+## 运行方式
+
+在仓库根目录使用 Python 3.12 和独立虚拟环境。安装依赖后，默认命令不需要密钥、数据库或消息服务。
+
+```shell
+python -m pip install -r requirements.txt
+python -m cupdesk
+python -m cupdesk --budget 45
+python -m unittest discover -s tests -v
+```
+
+| 参数 | 外部依赖 | 输出差异 |
 | --- | --- | --- |
-| 多轮会话的证据隔离 | 德语问题 → LangGraph 分支 → MCP 查证与 RAG 检索 → 草稿或人工交接 | 清洗资料可以回答杯盖怎么洗，无法证明保温时长 |
-| 跨 Agent 任务的完成条件 | 候选稿 → A2A 方案任务 → 预算校验 → MQ 审核通知 | 任务完成、通知送达、人工审核是三个独立结果 |
+| 默认 | 无 | 35 欧元方案为 `pending_review`，输出 `review` 事件对象，未发送消息 |
+| `--budget 45` | 无 | 超过 40 欧元上限，返回 `blocked`，没有 `review` 字段 |
+| `--rabbitmq` | 环境变量 `CUPDESK_AMQP_URL` 指向测试用 RabbitMQ | 只在有待审事件时连接。完成真实收发后，`rabbitmq.acknowledged` 列出事件编号 |
+| `--model MODEL_ID` | 环境变量 `OPENAI_API_KEY`，将 `MODEL_ID` 换成支持结构化输出的模型 | 向模型发送原稿和清洗事实，可能产生 API 费用。校验失败时停止执行 |
 
-**交付范围**　已实现四个离线 HTML 页面和原生折叠交互，提供 Python 类型声明、JSON 样本与停用配置。商品 `CUP-450`、文案与数据均为独立创作的虚构样本。
+两个外部适配器可以分别启用。凭据仅通过运行环境提供。[集成配置样本](config/integrations.example.json)用于描述预留依赖，程序不读取它。
 
-> **实现边界**　下文的节点、协议时序、存储策略、故障处理和评测均为架构设计。仓库没有运行中的 Agent、模型、数据库、消息队列或广告服务。示例编号来自静态样本，额外的运行时字段均属设计建议。
+**离线预览**　通过 GitHub 的 **Code → Download ZIP** 下载并解压，或克隆仓库。保留同目录的 [styles.css](web/styles.css)，用浏览器直接打开 [content.html](web/content.html)、[support.html](web/support.html)、[ads.html](web/ads.html) 或 [analytics.html](web/analytics.html)。页面无需安装 Python，GitHub 文件链接用于阅读源码。
 
-**离线预览**　下载并解压仓库或克隆后，保留 [web/](web/) 下的 [styles.css](web/styles.css)，用浏览器直接打开 [content.html](web/content.html)、[support.html](web/support.html)、[ads.html](web/ads.html) 或 [analytics.html](web/analytics.html)。GitHub 文件链接用于阅读源码。页面无构建步骤、JavaScript 或网络依赖。
-
-## 系统架构
+## 执行图
 
 ```mermaid
 flowchart LR
-  subgraph proposal["仅设计 · 未接入"]
+  S("本地样本输入") --> W("write<br/>德语校对")
+  S --> A("answer<br/>客服问答")
+  S --> N("analyze<br/>指标复算")
+  W --> P{"plan<br/>预算核验"}
+  P -->|超限| E("汇总输出")
+  P -->|待审核| R("notify<br/>构造事件")
+  A --> E
+  N --> E
+  R --> E
+  E -. 可选 .-> Q("RabbitMQ<br/>收发确认")
+  classDef agent fill:#e0f5f1,stroke:#65aa9e,color:#164e44
+  classDef queue fill:#fff3d7,stroke:#c18a25,color:#704111
+  class W,A,N,P agent
+  class Q queue
+```
+
+[命令行入口](cupdesk/__main__.py)读取 [合成样本](examples/cup-450.json)。工作流只把商品、事实和各模块的 `input` 传入节点。首轮三个分支分别写入不同状态字段，投放节点核对本轮产出的 `copy_id`。仅 `pending_review` 分支到达 `notify`，图执行结束后才决定是否向 RabbitMQ 发布。
+
+[业务规则](cupdesk/agents.py)围绕一个 SKU 和两轮德语问题实现。编号固定，查询只读内存中的样本，数分遵循当前整数百分比契约。未覆盖的问法、变更后的清洗依据或无法无损表达的百分比会显式报错。该范围不支持任意商品的开放式问答。
+
+## 系统架构
+
+以下展示扩展方案。实线是浏览器当前读取的文件，虚线是计划中的服务边界。上方执行图对应实际 Python 路径。
+
+```mermaid
+flowchart LR
+  subgraph proposal["目标架构 · 服务边界"]
     direction LR
-    G("LangGraph 编排<br/>LangChain · DashScope")
+    G("LangGraph 编排<br/>OpenAI 适配器")
     G -.-> C("内容 Agent")
     C -. A2A .-> A("投放 Agent")
     A -.-> M("MQ<br/>审核通知队列")
@@ -62,13 +107,13 @@ flowchart LR
   class C,S,A,N agent
 ```
 
-实线表示浏览器读取的本地文件，虚线表示拟议的服务调用与消息传递。两区没有运行时调用。HTML 内嵌样本摘录，不加载契约、配置或外部资料。
-
-**边界选择**　同一进程内、状态归属一致的步骤直接使用图节点。对端需要自主规划并返回可跟踪的任务时采用 A2A。调用方只需要一次受限查询时采用 MCP。通知可以延迟处理且需要独立重试时采用 MQ。各协议示例只表达业务语义，未做兼容性验证。
+同一进程内共享状态的步骤使用图节点。对端需要独立执行并返回可跟踪的任务时考虑 A2A。调用方只需要一次受限查询时考虑 MCP。异步审核通知使用 MQ。下文的跨服务时序、存储策略和失败恢复均为拟议设计，实际实现以执行图及测试为准。
 
 ## LangGraph 状态编排
 
-**设计决策**　把一个 Agent 内的决策过程建成状态图。客服的清洗问题和保温追问属于同一会话，但证据必须逐轮重新判断。四个 Agent 没有固定执行顺序，历史指标分析也无需等待投放方案。
+**当前实现**　[工作流](cupdesk/workflow.py)使用 `StateGraph` 和条件边运行四个模块，执行一次即结束。以下细化客服节点内部的并行查证和人工恢复方案，尚未启用持久化或中断恢复。
+
+**扩展设计**　把一个 Agent 内的决策过程建成状态图。客服的清洗问题和保温追问属于同一会话，但证据必须逐轮重新判断。四个 Agent 没有固定执行顺序，历史指标分析也无需等待投放方案。
 
 ### 状态归属与并行汇合
 
@@ -247,7 +292,15 @@ sequenceDiagram
 
 **设计取舍**　保存方案只依赖预算校验与本地事务。若同步调用审核服务，收件箱短时不可用就会阻塞方案提交。引入队列后，投放模块可在本地事务提交后返回 `pending_review`，审核记录稍后可见。代价是两端存在一致性延迟，消费端需要处理重复消息。
 
-> **实现边界**　仓库提供事件类型声明和一份静态载荷。以下为拟议的可靠投递设计，未部署消息队列，未运行生产者或消费者。
+### RabbitMQ 最小实现
+
+这条链路只需要一个审核收件箱确认一条任务通知，没有保留分区日志或多组消费者回放的需求。[RabbitMQ 适配器](cupdesk/rabbitmq.py)通过 AMQP 使用独占临时队列，发布和消费在同一进程内完成。
+
+1. 通过默认交换机按临时队列名路由，设置 `mandatory`、不可路由时报错及发布确认。
+2. 消费端验证消息编号与事件载荷。收件箱按 `event_id` 去重，相同编号对应不同内容时拒绝写入。
+3. 处理成功后才发送消费 ACK，失败时拒收且不原地重排。两种确认的语义见 [RabbitMQ 确认机制](https://www.rabbitmq.com/docs/confirms)。
+
+> **实现边界**　关闭连接后队列释放，进程结束后收件箱清空。当前实现验证真实消息收发，不保证跨进程去重、故障后恢复或持久投递。下方事务发件箱和死信处理属于扩展设计。
 
 ### 事件契约
 
@@ -268,7 +321,7 @@ sequenceDiagram
 
 `FACT-CARE` → `COPY-DE-02` → `PLAN-DE-02` → `EVT-DE-02` 是静态引用链。前三个编号分别定位事实、素材和方案，最后一个编号标识本次通知。重试或重放同一通知时保留原 `event_id`。
 
-### 投递时序
+### 持久化投递时序（设计）
 
 拟采用事务发件箱（Transactional Outbox）。投放模块把方案和待发事件写入同一个 MySQL 事务，提交后再异步投递。这样即使进程在提交后、发布前中断，恢复时仍能找到待发事件。
 
@@ -293,7 +346,7 @@ sequenceDiagram
 
 **队列接收、消费完成、人工审核是三个独立状态。** 发布确认只表示 MQ 已接收消息，消费确认只表示待审记录已持久化。两者都不能将方案改为审核通过，也不触发广告投递。
 
-### 故障处理与幂等性
+### 故障处理与幂等性（设计）
 
 设计目标为至少一次投递。重复消息允许到达，审核收件箱按 `event_id` 建立唯一约束，将同一事件的业务结果限制为一条待审记录。
 
@@ -318,33 +371,31 @@ sequenceDiagram
 
 ### 类型能约束什么
 
+`.pyi` 保留首期业务边界，运行代码位于 [agents.py](cupdesk/agents.py)。实际函数额外接收本地事实、候选稿或模型参数，调用方式由 [workflow.py](cupdesk/workflow.py) 组织。
+
 `TypedDict` 定义键和类型，`Literal` 收窄允许的状态值。以 `prepare_plan` 为例，先按 `status` 区分返回分支，再读取对应字段。只有待审分支能提供 `event_id`。把两个分支合成一个所有字段都可选的字典，会允许“状态为拦截却附带待审事件”这种矛盾组合。
 
-**静态类型之外的校验**　反序列化后需要显式检查字段、取值、关联和跨字段规则。即使 `copy_id` 是合法字符串，仍要验证它是否指向同一 SKU 的候选稿。若 `daily_budget` 大于 `daily_limit`，返回值必须落在拦截分支。仓库只提供声明与校对样本，没有运行时验证器。
+**静态类型之外的校验**　反序列化后需要显式检查字段、取值、关联和跨字段规则。即使 `copy_id` 是合法字符串，仍要验证它是否指向同一 SKU 的候选稿。若 `daily_budget` 大于 `daily_limit`，返回值必须落在拦截分支。当前节点对本例的素材、预算和事实执行显式检查，模型返回由 Pydantic 验证。未实现通用 JSON 输入验证器。
 
 **样本粒度**　`SupportOutput` 将同一会话的两次结果装在一份样本中，方便核对从可答到待核实的转换。运行时的单轮状态、任务编号和重试信息属于编排层，不写入现有业务样本。
 
-## LangChain 与 DashScope 结构化生成
+## OpenAI 结构化生成
 
-**职责划分**　LangGraph 控制什么时候调用模型，LangChain 适配提示、消息、工具定义与结构化响应，DashScope 提供推理入口。模型负责语言表达。候选稿编号、预算判定、事件编号与转化率计算由确定性逻辑负责。
+**职责划分**　[内容节点](cupdesk/agents.py)核对待纠正的原稿、容量和清洗事实。[模型适配器](cupdesk/model.py)只接收原稿和清洗规则。标题由容量字段生成，素材编号、预算判定和事件编号均由应用控制。
 
-### 输入与输出边界
+### 请求与响应
 
-以 `COPY-DE-02` 为例，模型输入只包含目标语言 `de-DE`、待校对原文和获准引用的容量与清洗事实。原稿属于待检查数据，不能覆盖商品资料。模型生成标题与说明，应用校验后再组装 `ContentOutput`。
+适配器调用 [OpenAI 官方 Python SDK](https://developers.openai.com/api/docs/quickstart) 的 `client.responses.parse`。请求通过 `model` 指定模型，`instructions` 定义校对要求，`input` 携带业务数据，`text_format=CareText` 指定[结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)，并设置 `store=False`。
 
-| 校验层 | 检查内容 | 失败处理 |
-| --- | --- | --- |
-| 结构 | 标题和说明字段存在且类型正确，拒绝额外控制字段 | 只将字段错误和原有证据送回模型做有限修正，持续失败则停止生成 |
-| 引用 | SKU 一致、事实编号有效，容量为 450 mL | 回查事实。失效引用不能通过重新措辞修复 |
-| 语义 | 杯身允许机洗，杯盖必须手洗，无未证实的时长承诺 | 按部件检查限制条件与否定词，无法确定语义时交由人工复核 |
+`CareText` 将杯身与杯盖分成两个必填字段，每个字段用 `Literal` 限定已核准的德语表达。仅当响应为 `completed` 且存在合法的 `output_parsed` 时才组装文案。请求不包含客服原话、历史报表或事件数据。
 
-**反例**　`Der gesamte Becher ist spülmaschinengeeignet.`（整杯可机洗）完全可以放入合法的 JSON 字符串。即使同时附上正确的 `FACT-CARE` 编号，陈述仍然超出证据范围。预期修订为 `Der Becherkörper ist spülmaschinengeeignet. Den Deckel bitte von Hand spülen.`（杯身可机洗，杯盖请手洗）。
+| 情况 | 处理 |
+| --- | --- |
+| 未指定模型 | 使用本地确定性模板，不构造 API 客户端 |
+| 模型拒答、响应不完整或字段越界 | 停止生成，不能沿用未经校验的文本，也不产生下游通知 |
+| 瞬时网络故障 | SDK 设置 30 秒超时和最多一次重试。重试范围只包含生成请求 |
 
-### 能力选择与重试
-
-接入前核对[具体模型的输出格式支持](https://help.aliyun.com/zh/model-studio/qwen-api-via-dashscope)。若模型和适配层支持原生 Schema 约束，优先使用该能力。只有工具调用可用时，可采用 [LangChain 的工具式结构化输出](https://docs.langchain.com/oss/python/langchain/structured-output)。仅返回合法 JSON 时仍须在应用侧校验字段。
-
-模型超时可以在总时限内重试生成节点。上游证据不足时直接交接，重复生成不会补充事实。重试范围不能包含已保存的方案或已发布的事件，避免一次文本修正重复触发下游动作。
+**约束的代价**　这是一项封闭的措辞选择任务。仅要求 JSON 格式正确仍可能返回 `Der gesamte Becher ist spülmaschinengeeignet.`（整杯可机洗）。离线基准稿为 `Der Becherkörper ist spülmaschinengeeignet. Den Deckel bitte von Hand spülen.`（杯身可机洗，杯盖请手洗）。受限字段可以排除该错误，但无法覆盖任意商品。若开放自由生成，需要额外校验部件、单位、例外条件和未证实的承诺。
 
 ## MySQL 与 Redis Cluster 状态管理
 
@@ -448,16 +499,24 @@ flowchart LR
 
 ## 验证范围
 
-[OpenSpec 实施记录](openspec/changes/add-storefront-ops-showcase/tasks.md)覆盖离线工作台和架构参考两份规格的 16 个场景。已检查四页离线导航、键盘交互、窄屏布局、JSON 解析、Python 语法和样本字段一致性。该记录针对静态交付物，未验证真实模型、协议互操作、数据库事务、队列恢复或渠道投递。
+[自动化测试](tests/test_workflow.py)先移除四个模块的预期输出和超预算对照，再运行真实 LangGraph 工作流，逐字段比对返回值及 [v1 事件样本](examples/review-requested.v1.json)。其余测试覆盖输入变更、资料缺失、素材错配、预算边界、零分母、观察窗及重复消息。
 
-[集成配置](config/integrations.example.json)中的依赖均为 `enabled: false`，地址为空，只记录凭据环境变量名。文中的技术文档链接供核对机制使用，离线页面不依赖这些网站。
+- **默认测试**　使用 OpenAI 官方 SDK 和模拟 HTTP 传输验证 Responses 请求、合法输出、拒答与越界文本。不调用真实付费模型。
+- **RabbitMQ 集成测试**　单独设置 `CUPDESK_TEST_AMQP_URL` 后执行相同测试命令。对同一收件箱做两次真实队列往返，验证最终只有一条记录。未设置时跳过该项。
+- **首期静态验收**　[原始记录](openspec/changes/add-storefront-ops-showcase/tasks.md)只覆盖首期工作台与契约。Python 阶段的范围见[运行时变更](openspec/changes/add-minimal-agent-runtime/tasks.md)。
+
+没有进行真实渠道投递、数据库读写、跨服务协议联调或故障恢复压测。
 
 ## 仓库索引
 
 | 路径 | 文件与用途 |
 | --- | --- |
+| [cupdesk/](cupdesk/) | Python 入口、LangGraph、四个模块及模型和队列适配器 |
+| [requirements.txt](requirements.txt) | 测试使用的 Python 依赖版本 |
+| [tests/](tests/) | 离线测试和可选的 RabbitMQ 集成测试 |
 | [web/](web/) | 四个 HTML 入口与共用 [styles.css](web/styles.css) |
 | [contracts/ports.pyi](contracts/ports.pyi) | 输入输出类型、业务入口及只读工具签名 |
 | `examples/` | [结构化样本](examples/cup-450.json) · [待审事件 v1](examples/review-requested.v1.json) |
-| [config/integrations.example.json](config/integrations.example.json) | 外部依赖及停用配置 |
+| [config/integrations.example.json](config/integrations.example.json) | 首期设计占位配置，运行时不读取 |
+| [运行时规格](openspec/changes/add-minimal-agent-runtime/specs/agent-runtime/spec.md) | [设计](openspec/changes/add-minimal-agent-runtime/design.md) · [实施记录](openspec/changes/add-minimal-agent-runtime/tasks.md) |
 | [openspec/](openspec/) | [提案](openspec/changes/add-storefront-ops-showcase/proposal.md) · [设计](openspec/changes/add-storefront-ops-showcase/design.md) · [架构规格](openspec/changes/add-storefront-ops-showcase/specs/architecture-reference/spec.md) · [工作台规格](openspec/changes/add-storefront-ops-showcase/specs/ops-workspace/spec.md) · [任务与验收](openspec/changes/add-storefront-ops-showcase/tasks.md) |
