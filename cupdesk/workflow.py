@@ -65,7 +65,7 @@ def run(sample: dict, *, budget: int | None = None, model: str | None = None) ->
     names = ("content", "support", "ads", "analytics")
     inputs = {name: dict(sample[name]["input"]) for name in names}
     if product["sku"] != "CUP-450" or any(v["sku"] != product["sku"] for v in inputs.values()):
-        raise ValueError("四个模块必须引用同一演示商品 CUP-450。")
+        raise ValueError("四个模块必须引用同一商品 CUP-450。")
     if budget is not None:
         inputs["ads"]["daily_budget"] = budget
     inputs.update(product=product, facts=sample["facts"])

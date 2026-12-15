@@ -2,164 +2,165 @@
 
 # Cupdesk
 
-**跨境独立站运营 · Multi-Agent 最小工作流**
+**德国站商品运营工作台**
 
-Python · LangGraph · RabbitMQ · OpenAI Responses API
+从德语商品文案到广告审核，让运营、客服与投放使用同一份商品资料。
 
-[运行方式](#运行方式) · [执行图](#执行图) · [核心代码](cupdesk/) · [测试用例](tests/test_workflow.py) · [验证范围](#验证范围)
+[快速启动](#快速启动) · [工作流程](#工作流程) · [系统架构](#系统架构) · [接口与数据](#接口与数据) · [测试](#测试)
 
-[LangGraph](#langgraph-状态编排) · [RAG](#rag-与-milvus-证据检索) · [A2A](#a2a-任务交接) · [MCP](#mcp-只读工具) · [RabbitMQ](#mq-异步审核通知) · [模型调用](#openai-结构化生成)
+[LangGraph](#langgraph-状态编排) · [检索与核验](#rag-与-milvus-证据检索) · [A2A](#a2a-任务交接) · [MCP](#mcp-只读工具) · [RabbitMQ](#mq-异步审核通知) · [OpenAI](#openai-结构化生成)
 
 </div>
 
-## 项目范围
+一款随行杯的杯身可以机洗，杯盖却必须手洗。德语详情页若写成“整杯可机洗”，同一句错误承诺还可能出现在客服回复和搜索广告里。
 
-Cupdesk 是一个以德国市场虚构商品 `CUP-450` 为例的个人阶段项目。Python 工作流在单个进程中执行内容、客服、投放和数分四个节点，演示候选稿交接、证据不足时的人工交接、预算拦截及独立指标复算。
+Cupdesk 将商品事实、文案版本、客服交接与审核记录关联到同一个 SKU。广告方案引用提交时选定的原文，后续改稿不会覆盖已有审核记录。历史广告单独核算，运营人员可以从转化率追溯到每周点击和归因订单。
 
-| 层次 | 实现状态 |
-| --- | --- |
-| [LangGraph 工作流](cupdesk/workflow.py) | 可运行。通过局部状态更新、节点依赖和条件边组织执行，默认采用规则和模板 |
-| [OpenAI 适配器](cupdesk/model.py) | 可选。仅内容节点调用官方 Responses API，限制模型可返回的德语措辞 |
-| [RabbitMQ 适配器](cupdesk/rabbitmq.py) | 可选。独占临时队列、发布确认、消费 ACK、单次运行内按事件编号防重 |
-| [离线工作台](web/) | 四个独立 HTML 页面，显示固定样本，不调用 Python 进程 |
-| 扩展设计 | A2A、MCP、向量检索、数据库、持久化检查点、事务发件箱、渠道投递与在线评测均未接入 |
+| 工作区 | 日常操作 | 交付结果 |
+| --- | --- | --- |
+| 内容创作 | 对照部件清洗要求校对德语原稿，选择标准或精简表达 | 带编号的候选稿，可复制或用于新方案 |
+| 客户服务 | 输入德语或中文咨询，核查容量及清洗依据 | 德语答复草稿，或保留问题并登记人工答复 |
+| 广告投放 | 选择素材版本、填写欧元日预算、审核或驳回 | 通过后导出包含原稿、方案及审核意见的 JSON |
+| 数据分析 | 录入两个完整自然周的点击和归因订单 | 前后期转化率、百分点差及可复算的分子与分母 |
 
-## 运行方式
+## 快速启动
 
-在仓库根目录使用 Python 3.12 和独立虚拟环境。安装依赖后，默认命令不需要密钥、数据库或消息服务。
+**Windows**　[下载仓库](https://github.com/AaaLoong/cupdesk/archive/refs/heads/main.zip)并解压，在根目录双击 [start.cmd](start.cmd)。首次启动需要安装 Python 3.12 或 uv，并联网安装依赖。启动后自动打开本地工作台。保留服务窗口，使用 Ctrl+C 停止服务。
+
+**命令行**　在仓库根目录的 Python 3.12 虚拟环境运行以下命令。
 
 ```shell
 python -m pip install -r requirements.txt
-python -m cupdesk
-python -m cupdesk --budget 45
-python -m unittest discover -s tests -v
+python -m cupdesk serve --open
 ```
 
-| 参数 | 外部依赖 | 输出差异 |
-| --- | --- | --- |
-| 默认 | 无 | 35 欧元方案为 `pending_review`，输出 `review` 事件对象，未发送消息 |
-| `--budget 45` | 无 | 超过 40 欧元上限，返回 `blocked`，没有 `review` 字段 |
-| `--rabbitmq` | 环境变量 `CUPDESK_AMQP_URL` 指向测试用 RabbitMQ | 只在有待审事件时连接。完成真实收发后，`rabbitmq.acknowledged` 列出事件编号 |
-| `--model MODEL_ID` | 环境变量 `OPENAI_API_KEY`，将 `MODEL_ID` 换成支持结构化输出的模型 | 向模型发送原稿和清洗事实，可能产生 API 费用。校验失败时停止执行 |
+默认访问 [本地工作台](http://127.0.0.1:8790/)，可用 `--port` 修改端口。工作区文件位于 `.cupdesk/workspace.json`，自动排除在 Git 之外。无需数据库、模型密钥或消息服务即可使用基本流程。
 
-两个外部适配器可以分别启用。凭据仅通过运行环境提供。[集成配置样本](config/integrations.example.json)用于描述预留依赖，程序不读取它。
-
-**离线预览**　通过 GitHub 的 **Code → Download ZIP** 下载并解压，或克隆仓库。保留同目录的 [styles.css](web/styles.css)，用浏览器直接打开 [content.html](web/content.html)、[support.html](web/support.html)、[ads.html](web/ads.html) 或 [analytics.html](web/analytics.html)。页面无需安装 Python，GitHub 文件链接用于阅读源码。
-
-## 执行图
+## 工作流程
 
 ```mermaid
 flowchart LR
-  S("本地样本输入") --> W("write<br/>德语校对")
-  S --> A("answer<br/>客服问答")
-  S --> N("analyze<br/>指标复算")
-  W --> P{"plan<br/>预算核验"}
-  P -->|超限| E("汇总输出")
-  P -->|待审核| R("notify<br/>构造事件")
-  A --> E
-  N --> E
-  R --> E
-  E -. 可选 .-> Q("RabbitMQ<br/>收发确认")
-  classDef agent fill:#e0f5f1,stroke:#65aa9e,color:#164e44
-  classDef queue fill:#fff3d7,stroke:#c18a25,color:#704111
-  class W,A,N,P agent
-  class Q queue
+  S("商品资料<br/>CUP-450") --> W("德语文案校对")
+  S --> Q("客服查证")
+  Q -->|有依据| R("答复草稿")
+  Q -->|待核实| H("人工交接")
+  W --> C("候选稿版本")
+  C --> B{"日预算校验"}
+  B -->|超限| X("保留拦截记录")
+  B -->|限额内| P("人工审核")
+  P -->|通过| E("导出方案")
+  P -->|驳回| N("记录原因")
+  classDef ok fill:#e0f5f1,stroke:#65aa9e,color:#164e44
+  classDef wait fill:#fff3d7,stroke:#c18a25,color:#704111
+  class R,C,E ok
+  class H,P wait
 ```
 
-[命令行入口](cupdesk/__main__.py)读取 [合成样本](examples/cup-450.json)。工作流只把商品、事实和各模块的 `input` 传入节点。首轮三个分支分别写入不同状态字段，投放节点核对本轮产出的 `copy_id`。仅 `pending_review` 分支到达 `notify`，图执行结束后才决定是否向 RabbitMQ 发布。
+1. **核对商品表述**　工作区预置德国市场 `CUP-450` 随行杯的容量与清洗资料。在内容创作中校对原稿，点击「用于广告方案」可直接带入该版本。
+2. **提交日预算**　当前策略上限为 40 欧元。35 欧元和 40 欧元进入待审核，45 欧元保留超限记录，不生成待审事件。
+3. **确认交付内容**　核对方案引用的德语文案，记录审核意见。驳回必须填写原因。只有已通过的方案允许导出，审核结果不会触发广告平台投递或扣费。
+4. **处理咨询与复盘**　客服与数分可以独立使用。保温时长缺少资料时保留原问题，已核实的人工答复只在本地登记。周报首次显示标注过的示例数据，录入并保存后按自己的数据复算。
 
-[业务规则](cupdesk/agents.py)围绕一个 SKU 和两轮德语问题实现。编号固定，查询只读内存中的样本，数分遵循当前整数百分比契约。未覆盖的问法、变更后的清洗依据或无法无损表达的百分比会显式报错。该范围不支持任意商品的开放式问答。
+### 运行选项
+
+| 方式 | 配置 | 数据流向 |
+| --- | --- | --- |
+| `python -m cupdesk serve` | 默认本地模式 | 文案、答复、审核和周报保存在本机 |
+| `python -m cupdesk serve --model MODEL_ID` | 在环境变量 `OPENAI_API_KEY` 中提供凭据，将 `MODEL_ID` 替换为支持结构化输出的模型 | 仅发送待校对原稿与清洗条件，可能产生模型调用费用 |
+| `python -m cupdesk serve --rabbitmq` | 在环境变量 `CUPDESK_AMQP_URL` 中提供连接地址 | 仅发送预算内方案的待审事件，送达后允许人工审核 |
+| `python -m cupdesk` | 单次批处理，可加 `--budget 45` | 读取合成输入并在终端打印结果，不修改网页工作区 |
 
 ## 系统架构
 
-以下展示扩展方案。实线是浏览器当前读取的文件，虚线是计划中的服务边界。上方执行图对应实际 Python 路径。
-
 ```mermaid
-flowchart LR
-  subgraph proposal["目标架构 · 服务边界"]
-    direction LR
-    G("LangGraph 编排<br/>OpenAI 适配器")
-    G -.-> C("内容 Agent")
-    C -. A2A .-> A("投放 Agent")
-    A -.-> M("MQ<br/>审核通知队列")
-    M -.-> Q("审核收件箱")
-    G -.-> S("客服 Agent")
-    S -. MCP .-> F("只读商品事实")
-    G -.-> N("数分 Agent")
-    N -.-> W("周汇总与指标口径")
-  end
-
-  subgraph offline["可操作 · 本地文件"]
-    direction LR
-    B("浏览器") --> H("四页 HTML 互链<br/>内容 · 客服 · 投放 · 数分")
-    H --> CSS("styles.css")
-  end
-
-  classDef local fill:#eeedff,stroke:#8178df,color:#292160
-  classDef agent fill:#e0f5f1,stroke:#65aa9e,color:#164e44
-  classDef service fill:#f4f6fb,stroke:#b7bfd4,color:#2a3452
-  style proposal fill:transparent,stroke:#99a3b9,stroke-dasharray:5 4
-  style offline fill:transparent,stroke:#8178df
-  classDef queue fill:#fff3d7,stroke:#c18a25,color:#704111
-  class M queue
-  class G,Q,F,W service
-  class B,H,CSS local
-  class C,S,A,N agent
+flowchart TB
+  UI("浏览器工作台") --> API("FastAPI · 本地同源接口")
+  API --> COPY("文案校对")
+  API --> G("LangGraph · 客服")
+  G --> MCP("MCP · 只读商品工具")
+  API --> A("A2A · 方案任务")
+  API --> MET("周度指标")
+  COPY -. 可选 .-> O("OpenAI Responses")
+  A -. 可选 .-> MQ("RabbitMQ")
+  COPY --> W("本地工作区")
+  G --> W
+  A --> W
+  MET --> W
+  classDef worker fill:#eeedff,stroke:#8178df,color:#292160
+  classDef service fill:#e0f5f1,stroke:#65aa9e,color:#164e44
+  class COPY,G,A,MET worker
+  class W,MCP service
 ```
 
-同一进程内共享状态的步骤使用图节点。对端需要独立执行并返回可跟踪的任务时考虑 A2A。调用方只需要一次受限查询时考虑 MCP。异步审核通知使用 MQ。下文的跨服务时序、存储策略和失败恢复均为拟议设计，实际实现以执行图及测试为准。
+实线表示默认调用，虚线表示按需启用的外部服务。工作台以单进程运行，默认只监听本机回环地址。未提供多用户访问控制，适合由一名运营人员在本地管理数据。请勿直接暴露到公网。
+
+## 接口与数据
+
+| 接口 | 作用 | 状态约束 |
+| --- | --- | --- |
+| `GET /api/state` | 读取商品、候选稿、咨询、方案和周报 | 刷新或重启后重新加载已保存记录 |
+| `POST /api/copies` | 提交 `original_de` 与 `tone` | 每次校对生成独立素材版本 |
+| `POST /api/questions` | 提交 `question` | 返回草稿或 `needs_human_review` |
+| `POST /api/questions/{id}/resolve` | 登记人工答复 | 只允许处理待核实的问题 |
+| `POST /api/plans` | 提交 `copy_id` 与 `daily_budget` | 可用 UUID 格式的 `Idempotency-Key` 在重试时复用方案 |
+| `POST /api/plans/{id}/retry` | 重发未送达的通知 | 沿用原有事件编号 |
+| `POST /api/plans/{id}/review` | 记录 `approved` 或 `rejected` | 只有已送达的待审记录可处理，禁止覆盖最终决定 |
+| `GET /api/plans/{id}/export` | 下载审核后的方案与对应文案 | 仅限审核通过的方案 |
+| `POST /api/report` | 保存两个自然周的计数 | 必须从周一开始，且七天观察窗已结束 |
+
+浏览器提交 JSON，参数由 Pydantic 校验。服务端从受控商品资料读取上限和事实，调用方不能通过附加字段修改上限。业务写入在进程内加锁，先写同目录临时文件，刷盘后原子替换。任一步失败均不提交新的内存状态。工作区包含原文和问答明文，备份时应按业务资料管理。
 
 ## LangGraph 状态编排
 
-**当前实现**　[工作流](cupdesk/workflow.py)使用 `StateGraph` 和条件边运行四个模块，执行一次即结束。以下细化客服节点内部的并行查证和人工恢复方案，尚未启用持久化或中断恢复。
-
-**扩展设计**　把一个 Agent 内的决策过程建成状态图。客服的清洗问题和保温追问属于同一会话，但证据必须逐轮重新判断。四个 Agent 没有固定执行顺序，历史指标分析也无需等待投放方案。
-
-### 状态归属与并行汇合
+[客服流程](cupdesk/operations.py)将每轮提问交给一张状态图。问题解析与商品查询只共享已确认的商品上下文，两个节点可同时运行。
 
 ```mermaid
 flowchart TD
-  A("恢复会话并初始化本轮状态") --> B("提取部件与待核实属性")
-  A --> C("按 SKU 读取商品事实")
-  B --> D{"核验依据"}
+  A("顾客问题") --> B("match · 识别部件和属性")
+  A --> C("retrieve · MCP 查证")
+  B --> D{"check · 证据核验"}
   C --> D
-  D -->|覆盖完整| E("生成草稿并校验引用")
-  D -->|证据不足| F("保存交接摘要")
-  D -->|查询失败| G("有限重试或报告暂不可用")
-  F --> H("interrupt 等待人工补证")
-  H -->|同一线程恢复| I("重读商品事实")
-  I --> D
-  classDef choice fill:#e0f5f1,stroke:#65aa9e,color:#164e44
-  classDef pause fill:#fff3d7,stroke:#c18a25,color:#704111
-  class D,E choice
-  class F,H pause
+  D -->|覆盖完整| E("answer · 生成德语答复")
+  D -->|资料不足| F("handoff · 保存原问题")
+  C -. 工具异常 .-> G("查询失败，暂停拟答")
+  F --> H("人工核实并登记答复")
 ```
 
-本例在入口已知 `CUP-450`，问题解析和按商品查证可以并行。若商品编号也需从问题中提取，必须先完成识别。汇合节点使用[多起点边](https://reference.langchain.com/python/langgraph/graph/state/StateGraph/add_edge)等待两个前置节点，避免仅凭先返回的一份结果选路。
+### 状态归属
 
-| 状态范围 | 拟议字段 | 更新规则 |
+| 节点 | 写入字段 | 职责 |
 | --- | --- | --- |
-| 会话 | `sku`、`locale`、对话摘要 | 通过运行配置的 `thread_id` 找到会话。不同顾客即使询问同一商品也使用不同线程 |
-| 单轮 | `turn_id`、`claims`、`facts`、`lookup_status` | 新轮次清空上一轮候选证据。解析节点写待核实主张，查询节点写事实及查询状态 |
-| 裁决 | `decision`、`fact_ids`、`handoff` | 只有汇合节点决定可答、待核实或查询失败。生成节点不能自行将资料不足改为可答 |
+| `match` | `matched`、`missing` | 识别中德文关键词，发现资料以外的问题时标记缺口 |
+| `retrieve` | `facts` | 按商品编号调用只读工具，查询故障不当作业务上的无依据 |
+| `check` | `missing` | 等待两路结果，检查全部匹配项均有事实支持 |
+| `answer` 或 `handoff` | `status`、`answer_de`、`explanation` | 输出草稿或保留待核实问题，进入各自的处理状态 |
 
-节点按 [LangGraph 状态更新规则](https://docs.langchain.com/oss/python/langgraph/graph-api)返回局部更新。两个并行节点写同一个未定义合并规则的字段可能引发[并发更新错误](https://docs.langchain.com/oss/python/langgraph/errors/INVALID_CONCURRENT_GRAPH_UPDATE)。本例优先拆分写入字段。若多路检索共享候选集合，才为该字段定义 reducer，按事实编号与版本去重，保留各路排名，在汇合后统一排序。这样即使返回顺序改变，裁决仍可复现。
+汇合节点使用[多起点边](https://reference.langchain.com/python/langgraph/graph/state/StateGraph/add_edge)，避免仅凭先返回的结果选路。单轮事实集合会重新读取，前一个问题的清洗证据不会自动用于保温追问。
 
-### 中断、恢复与副作用
+节点按 [LangGraph 状态更新规则](https://docs.langchain.com/oss/python/langgraph/graph-api)返回局部更新。两个并行节点写同一个未定义合并规则的字段可能引发[并发更新错误](https://docs.langchain.com/oss/python/langgraph/errors/INVALID_CONCURRENT_GRAPH_UPDATE)。客服图优先拆分写入字段。若多路检索共享候选集合，才为该字段定义 reducer，按事实编号与版本去重，保留各路排名，在汇合后统一排序。这样即使返回顺序改变，裁决仍可复现。
 
-首轮命中 `FACT-CARE` 后输出草稿。追问保温时长时，沿用商品编号并重新核对保温依据，进入 `needs_human_review`。当前样本到交接摘要为止。若实现人工补证，拟采用以下恢复流程。
+### 人工处理与恢复
 
-1. 交接节点先返回摘要。由 Checkpointer 在步骤边界保存状态，下一节点调用 `interrupt()` 等待补证。
-2. 收到补充资料后，使用相同的 `thread_id` 和 `Command(resume=...)` 恢复。补证内容仍须核对来源、商品和版本。若证据仍不充分，继续等待，不自动循环调用模型。
-3. [恢复时会从中断节点开头重新执行](https://docs.langchain.com/oss/python/langgraph/interrupts)。等待节点只读状态。任何需要对外写入的动作单独成节点，按业务请求标识去重，避免恢复时重复发送。
+待核实的问题以工单编号保存在本地。恢复工作区后，可以继续登记答复，状态从 `needs_human_review` 变为 `resolved`。重复处理同一条已完成记录会被拒绝。
 
-**故障判定**　查询节点把可预期的超时转换成明确的失败状态，让汇合节点能区分“没查到数据”和“资料里没有说明”。对未处理的异常，不能假定汇合节点仍会收到完整输入。重试耗尽时报告暂不可用，只有成功读取有效资料后才能判定证据不足。
+这一过程使用业务状态恢复，不依赖常驻的图执行实例。对于需要从图内部继续推理的长任务，可将交接摘要交给 Checkpointer，以 `thread_id` 关联会话，在等待节点调用 `interrupt()`。收到补证后通过 `Command(resume=...)` 恢复并重新核实来源。
+
+[中断恢复会从节点开头重新执行](https://docs.langchain.com/oss/python/langgraph/interrupts)，因此等待节点应只读状态。任何对外写入都应独立执行并使用业务幂等键，防止重放时重复发出通知。
 
 ## RAG 与 Milvus 证据检索
 
-**设计决策**　采用先检索、再生成的[两阶段 RAG](https://docs.langchain.com/oss/python/deepagents/retrieval)。当前商品只有两条已知事实，按 SKU 直接查表即可。只有在资料扩展到多语言说明书、不同部件和多个版本时，才需要向量检索缩小候选范围。
+**工作区检索路径**　当前商品只有两条已知事实。按 SKU 读取资料后，使用中德文词项匹配清洗方式和容量，核验通过后按部件组织答复。默认执行无需向量服务。对未覆盖的属性保留原问题，交由人工核实。
 
-### 从候选片段到可引用事实
+### 两个容易误判的输入
+
+| 输入与待核实主张 | 可用证据 | 预期判定 |
+| --- | --- | --- |
+| `Dürfen Becher und Deckel zusammen in die Spülmaschine?`（杯身与杯盖能否一起机洗） | `FACT-CARE` 分别给出杯身和杯盖的清洗规则 | 不能一起机洗。若只召回杯身条款，仍缺少杯盖依据，不能将适用范围扩大到整杯 |
+| `Bleibt mein Kaffee zwölf Stunden heiß?`（咖啡能否保温 12 小时） | `FACT-VOL` 只有容量，`FACT-CARE` 只有清洗条件 | 即使两条都排在前列，也没有保温时长证据。保留原问题并交接，不能反向断言保温不足 12 小时 |
+
+### 多语言资料库的扩展方案
+
+当资料扩展到说明书、不同部件和多个生效版本时，可采用先检索、再生成的[两阶段 RAG](https://docs.langchain.com/oss/python/deepagents/retrieval)。下图说明引入 Milvus 后的候选检索路径。当前工作台不运行向量索引。
 
 ```mermaid
 flowchart LR
@@ -192,54 +193,44 @@ flowchart LR
 
 ## A2A 任务交接
 
-**设计决策**　内容 Agent 交付候选稿，投放 Agent 负责检查输入、校验预算并产出方案。调用方只依赖任务状态和交付物，对端可以独立调整内部工作流。两者若始终由同一个进程同步执行，直接调用 `prepare_plan` 即可。独立部署、跨团队维护或需要补充输入时，任务协议才值得引入。
+内容侧交付候选稿，投放侧负责预算判定。工作台使用 A2A SDK 的任务处理器调用[方案执行器](cupdesk/planning.py)，同一执行器也通过 JSON-RPC 提供服务。这样在进程内调用时无需再绕一次本地 HTTP。
 
-### 从能力发现到交付物
-
-调用方从受信任的 [Agent Card](https://a2a-protocol.org/latest/topics/agent-discovery/) 核对任务能力、输入输出模式及认证要求。本例选择可跟踪的 `Task`。对于一次即可回答、无需后续状态的请求，协议也允许直接返回 `Message`。
+| 协议入口 | 用途 |
+| --- | --- |
+| `GET /.well-known/agent-card.json` | 通过 [Agent Card](https://a2a-protocol.org/latest/topics/agent-discovery/) 发现 `prepare_plan` 技能、入口地址和数据类型 |
+| `POST /a2a` · `SendMessage` | 以 UUID 标识消息，提交一个包含素材编号和日预算的结构化数据部分 |
+| `POST /a2a` · `GetTask` | 按任务编号读取状态和 `plan` 交付物 |
 
 ```mermaid
 sequenceDiagram
-  participant C as 内容侧调用方
-  participant A as 投放 Agent
-  C->>A: 发送候选稿引用与方案参数
-  A-->>C: 返回任务标识与上下文标识
-  opt 缺少必要的方案参数
-    C->>A: Get Task 查询当前状态
-    A-->>C: INPUT_REQUIRED 并指出缺失项
-    C->>A: 同一任务补充输入，使用新消息编号
-  end
-  A->>A: 核对素材引用、币种与日预算
-  C->>A: Get Task 查询任务结果
-  alt 35 欧元在限额内
-    A-->>C: COMPLETED，交付待审方案 PLAN-DE-02
-  else 45 欧元超限
-    A-->>C: COMPLETED，交付超限判定 BlockedBudget
+  participant C as 运营工作台
+  participant A as 方案 Agent
+  participant W as 工作区
+  C->>A: 提交素材编号、日预算与消息编号
+  A->>W: 检查重复请求并读取候选稿
+  alt 预算在上限内
+    A->>W: 同时保存方案与待审事件
+    A-->>C: COMPLETED，返回待审核方案
+  else 预算超限
+    A->>W: 仅保存拦截原因
+    A-->>C: COMPLETED，返回超限判定
   end
 ```
 
-图中采用轮询查询，省略中间未完成的响应。状态采用简写，映射到 [A2A 任务生命周期](https://a2a-protocol.org/latest/topics/life-of-a-task/)。样本只定义业务内容，不包含 Agent Card 或协议报文。
+**完成语义**　任务的目标是给出预算判定。35 欧元产出 `pending_review`，45 欧元产出 `blocked`，两者都完成了判定。人工审核是另一个独立动作。未知素材或格式错误的输入不能生成有效方案。
 
-| 标识或对象 | 在本例中的职责 | 生命周期 |
-| --- | --- | --- |
-| `contextId` | 关联同一轮素材协作涉及的多次任务 | 任务结束后，后续修订仍可沿用上下文 |
-| `taskId` | 在后续消息中引用本次方案任务的 `Task.id` | 补充缺失输入时继续原任务。进入终态后修改预算应创建新任务 |
-| `messageId` | 标识一次消息 | 同一消息因超时重发时保留原编号。补充参数是新消息 |
-| `Artifact` | 携带 `AdsOutput` 或 `BlockedBudget` | 以业务对象交付结果，调用方无需解析自然语言进度说明 |
+### 任务、消息和业务编号
 
-### 协议状态与业务状态
+- `contextId` 关联一组协作上下文，`Task.id` 定位一次任务。按照 [A2A 任务生命周期](https://a2a-protocol.org/latest/topics/life-of-a-task/)，已结束的任务不再次打开。若要按新预算判定，提交新的请求。
+- `messageId` 标识消息。[A2A 规范](https://a2a-protocol.org/latest/specification/)允许按消息编号去重。工作台将 `Idempotency-Key` 映射为该编号，连同输入和方案一起保存。重试可以形成新的协议任务，但业务层会返回已有方案。以同一个键提交不同参数会收到冲突响应。
+- `plan_id` 标识业务方案，`event_id` 标识关联通知。二者跨进程重启保留。SDK 的任务查询使用内存存储，重启后应从工作区查询业务结果。
+- `Artifact` 携带结构化结果，包含方案编号、审核状态及可选事件。消费方无需从进度文本中推断业务状态。
 
-任务目标是**给出方案判定**。35 欧元和 45 欧元都能完成判定。前者返回 `pending_review` 与 `EVT-DE-02`，后者返回 `blocked` 且无事件。无法完成判定的执行故障才进入任务失败分支。两种完成结果都不授予投递权限。
-
-### 超时与重复提交
-
-**受理请求**　已取得任务编号时，先查询原任务。首个响应丢失时，调用方可能连任务编号都没有。[A2A 规范](https://a2a-protocol.org/latest/specification/)允许接收方用消息编号去重，但发送操作没有统一的幂等保证。本设计由接收方在受理时持久化调用方身份、消息编号、输入摘要与任务编号的映射。相同标识和内容返回既有任务，内容冲突则拒绝复用。没有去重约定时保留结果未知状态，避免盲目重发造成两份方案。
-
-**提交业务结果**　消息去重只能挡住同一条输入被重复受理。若任务执行到一半重启，仍有可能在本地再次建方案。拟在投放侧为任务与判定结果建立唯一关联，将该关联与方案和待发事件放进同一事务。重试时若已有结果，直接返回原 `PLAN-DE-02` 和 `EVT-DE-02`。下游的 MQ 消费去重只认识事件编号，无法识别上游为同一任务重复生成的两个不同事件。
+**故障边界**　仅靠消息队列去重，无法识别上游为同一请求重复生成的两个不同事件。因此工作区在创建方案前先检查请求编号，并把方案及事件作为一次写入提交。
 
 ## MCP 只读工具
 
-**设计决策**　客服 Agent 需要核对事实，查询范围由服务端控制。将访问面收窄到 `lookup_facts(sku) → Facts`。客服应用作为 Host 管理会话和工具授权，MCP Client 负责协议交互，Server 负责权限校验、参数验证和只读查询。模型不持有数据库凭据。
+[商品资料服务](cupdesk/knowledge.py)使用 FastMCP 注册 `lookup_facts`。客服应用通过内存传输建立 MCP 会话，调用 `tools/list` 校验工具声明，再通过 `tools/call` 按 SKU 查询。需要独立接入其他客户端时，可通过 `python -m cupdesk.knowledge` 启动标准输入输出服务。
 
 ### 工具发现、调用与校验
 
@@ -248,19 +239,19 @@ sequenceDiagram
   participant H as 客服应用
   participant C as MCP Client
   participant S as 商品事实 Server
-  participant D as MySQL
+  participant D as 商品资料
   C->>S: tools/list
   S-->>C: 工具名、输入与输出约束
   H->>C: 仅允许查询会话已绑定的 CUP-450
   C->>S: tools/call 调用 lookup_facts
-  S->>S: 校验身份、SKU 权限和参数
+  S->>S: 核对 SKU 与可见字段
   S->>D: 按商品编号只读查询
   D-->>S: 当前有效事实
   S-->>C: 返回结构化事实
   C-->>H: 校验结构并交给核验节点
 ```
 
-下例将请求侧的 `arguments` 和响应侧的 `structuredContent` 并列展示，实际调用分为请求和响应两条消息。拟议的输入约束要求 `sku` 为必填字符串并拒绝额外参数。返回结构与 `Facts` 对齐，客户端校验后再使用。[MCP 工具规范](https://modelcontextprotocol.io/specification/latest/server/tools)区分工具发现、调用、结构化结果和执行错误。
+下例将请求侧的 `arguments` 和响应侧的 `structuredContent` 并列展示，实际调用分为请求和响应两条消息。调用端要求 `sku` 为必填字符串，只发送该字段。返回结构与 `Facts` 对齐，客户端校验后再使用。[MCP 工具规范](https://modelcontextprotocol.io/specification/latest/server/tools)区分工具发现、调用、结构化结果和执行错误。
 
 ```json
 {
@@ -274,39 +265,38 @@ sequenceDiagram
 
 **契约限制**　当前 `Facts` 只表达容量和清洗规则，无法证明某个向量片段与查询结果属于同一版本。两者冲突时舍弃片段，以只读事实为准。若需要精确复现引用，需为将来的返回契约增加来源及版本，并与索引元数据对齐。
 
-**权限执行点**　Host 只向本轮任务开放必要工具。服务端依据可信身份检查可访问的商品范围，即使参数类型正确也要重新授权。数据库访问使用只读权限和固定查询，工具参数不接受 SQL。只读提示只能描述行为，无法代替权限控制。
+**访问范围**　工具只读取当前商品的事实集合，不接受数据库查询语句，也没有写入操作。客服原话留在应用内。若扩展到多商户部署，需要在服务端按可信身份隔离商品目录，工具的只读标记本身不能承担授权职责。
 
 ### 错误分流
 
 | 返回或故障 | 解释 | 后续动作 |
 | --- | --- | --- |
-| 工具名未知、协议请求结构错误 | 调用约定不匹配 | 刷新工具定义或修正调用，不向模型提供伪造结果 |
-| 参数越权 | 请求超出当前身份允许的商品范围 | 服务端拒绝访问，不通过其他工具绕开限制 |
-| 已知工具执行失败，返回 `isError: true` | 调用已到达工具，查询没有成功 | 区分可重试的暂时故障和需要修正的参数问题 |
-| 传输超时或结果结构不符合约定 | 未取得可信结果 | 只对暂时故障做有限重试。结构异常直接隔离，保留失败原因 |
+| 工具名未知、协议请求结构错误 | 调用约定不匹配 | 停止拟答，修正工具定义或调用 |
+| SKU 不在当前目录 | 请求超出当前商品范围 | 服务端拒绝访问，不通过其他工具绕开限制 |
+| 已知工具执行失败，返回 `isError: true` | 调用已到达工具，查询没有成功 | 报告查询失败，保留原始输入供重试 |
+| 传输超时或结果结构不符合约定 | 未取得可信结果 | 停止本轮处理，不保存未经核实的草稿 |
 | 结构有效但缺少保温依据 | 工具调用成功，知识覆盖不足 | 进入 `EvidenceGap`，不重复检索同一份资料 |
-
-这里的参数只有商品编号。德语原问题留在客服侧，若启用语义检索，由客服侧的检索节点处理问题。不会把对话全文作为隐藏参数传给事实工具。
 
 ## MQ 异步审核通知
 
-**设计取舍**　保存方案只依赖预算校验与本地事务。若同步调用审核服务，收件箱短时不可用就会阻塞方案提交。引入队列后，投放模块可在本地事务提交后返回 `pending_review`，审核记录稍后可见。代价是两端存在一致性延迟，消费端需要处理重复消息。
+工作台默认将预算内的方案直接送入本地审核列表。启用 RabbitMQ 时，先将方案和事件保存为 `queued`，再等待发布和消费确认。成功后通知状态为 `ready`，失败后保留原事件并允许人工重试。只有通知就绪且仍待审核的方案允许提交审核结果。
 
-### RabbitMQ 最小实现
+### RabbitMQ 交付语义
 
-这条链路只需要一个审核收件箱确认一条任务通知，没有保留分区日志或多组消费者回放的需求。[RabbitMQ 适配器](cupdesk/rabbitmq.py)通过 AMQP 使用独占临时队列，发布和消费在同一进程内完成。
+[通知适配器](cupdesk/rabbitmq.py)使用独占临时队列，通过默认交换机按队列名路由。发布时开启 `mandatory` 和发布确认。消费端核对事件编号与载荷，成功处理后再发出 ACK。重复通知按 `event_id` 在同一进程内去重，同一编号的内容发生变化时拒绝写入。
 
-1. 通过默认交换机按临时队列名路由，设置 `mandatory`、不可路由时报错及发布确认。
-2. 消费端验证消息编号与事件载荷。收件箱按 `event_id` 去重，相同编号对应不同内容时拒绝写入。
-3. 处理成功后才发送消费 ACK，失败时拒收且不原地重排。两种确认的语义见 [RabbitMQ 确认机制](https://www.rabbitmq.com/docs/confirms)。
+[发布确认与消费确认](https://www.rabbitmq.com/docs/confirms)分别回答消息是否进入代理、消费方是否处理完成。人工审批不由任何一种确认代替。
 
-> **实现边界**　关闭连接后队列释放，进程结束后收件箱清空。当前实现验证真实消息收发，不保证跨进程去重、故障后恢复或持久投递。下方事务发件箱和死信处理属于扩展设计。
+| 情况 | 恢复方式 |
+| --- | --- |
+| 连接失败或发布结果未知 | 业务记录保留在本地。检查连接后点击「重试通知」，不生成新的方案或事件 |
+| 收件箱已处理，写入工作区前程序中断 | 重启后从原记录重发。通知可能重复送达，不能保证跨进程恰好一次 |
+| 重复点击审批按钮 | 工作区检查方案状态，最终决定不会被第二次请求覆盖 |
+| 预算超限 | 没有审核事件，不连接队列，保留预算差额与原因 |
 
 ### 事件契约
 
-日预算上限为 40 欧元。35 欧元的方案 `PLAN-DE-02` 引用候选素材 `COPY-DE-02`，对应一条审核请求。45 欧元的反例在预算校验阶段被拦截，不生成待审事件。
-
-[事件样本](examples/review-requested.v1.json)与 `ReviewRequested` 的六个字段一致。协议版本由整数 `version` 标识。
+下列编号来自仓库中的[固定事件载荷](examples/review-requested.v1.json)。工作区按每次提交分配独立编号。
 
 ```json
 {
@@ -321,9 +311,9 @@ sequenceDiagram
 
 `FACT-CARE` → `COPY-DE-02` → `PLAN-DE-02` → `EVT-DE-02` 是静态引用链。前三个编号分别定位事实、素材和方案，最后一个编号标识本次通知。重试或重放同一通知时保留原 `event_id`。
 
-### 持久化投递时序（设计）
+### 独立服务的持久化方案
 
-拟采用事务发件箱（Transactional Outbox）。投放模块把方案和待发事件写入同一个 MySQL 事务，提交后再异步投递。这样即使进程在提交后、发布前中断，恢复时仍能找到待发事件。
+当前实现为单进程收发。关闭连接后临时队列释放，持久保存的是工作区里的业务记录与发送状态。若审核收件箱拆为独立服务，可改为持久队列，配合事务发件箱和消费端唯一约束。
 
 ```mermaid
 sequenceDiagram
@@ -344,22 +334,11 @@ sequenceDiagram
   C-->>Q: 确认消费（ACK）
 ```
 
-**队列接收、消费完成、人工审核是三个独立状态。** 发布确认只表示 MQ 已接收消息，消费确认只表示待审记录已持久化。两者都不能将方案改为审核通过，也不触发广告投递。
-
-### 故障处理与幂等性（设计）
-
-设计目标为至少一次投递。重复消息允许到达，审核收件箱按 `event_id` 建立唯一约束，将同一事件的业务结果限制为一条待审记录。
-
-| 故障窗口 | 处理策略 | 预期结果 |
-| --- | --- | --- |
-| 本地事务提交后，MQ 暂时不可用 | 保留待发事件，按退避策略重试 | 方案保持待审，通知可恢复 |
-| MQ 已接收，发布确认丢失或发送状态未更新 | 使用原事件编号重新投递 | 消费端可识别重复事件 |
-| 收件箱写入成功，消费确认丢失 | 再次收到消息时核对已提交记录，确认同一事件后返回 ACK | 不重复创建待审记录 |
-| 载荷版本不支持，或消费重试耗尽 | 隔离至死信队列，排查后按原事件编号重放 | 保留失败上下文，避免无限重试 |
+在上述部署中，事务发件箱解决本地提交成功后还没发布就中断的问题。中继重发使用同一事件编号，消费端先提交再 ACK。无法解析的载荷和重试耗尽的消息进入死信队列，修正后保留原编号重放。该部署需要额外存储和独立消费者。
 
 ## Python 接口契约
 
-[ports.pyi](contracts/ports.pyi) 使用标准库 `TypedDict` 描述字段结构，使用 `Literal` 限定状态与枚举值。四个业务入口分别映射到 [cup-450.json](examples/cup-450.json) 中各模块的 `input` 和 `output`，另设只读查询入口。所有函数体均为省略号。
+[ports.pyi](contracts/ports.pyi) 使用标准库 `TypedDict` 描述字段结构，使用 `Literal` 限定状态与枚举值。命令行的四个业务入口分别映射到 [cup-450.json](examples/cup-450.json) 中各模块的 `input` 和 `output`，另设只读查询入口。所有函数体均为省略号。
 
 | 入口 | 输入 | 返回类型 | 样本路径与约束 |
 | --- | --- | --- | --- |
@@ -371,13 +350,13 @@ sequenceDiagram
 
 ### 类型能约束什么
 
-`.pyi` 保留首期业务边界，运行代码位于 [agents.py](cupdesk/agents.py)。实际函数额外接收本地事实、候选稿或模型参数，调用方式由 [workflow.py](cupdesk/workflow.py) 组织。
+`.pyi` 定义批处理输入输出，运行代码位于 [agents.py](cupdesk/agents.py)。实际函数额外接收本地事实、候选稿或模型参数，调用方式由 [workflow.py](cupdesk/workflow.py) 组织。
 
 `TypedDict` 定义键和类型，`Literal` 收窄允许的状态值。以 `prepare_plan` 为例，先按 `status` 区分返回分支，再读取对应字段。只有待审分支能提供 `event_id`。把两个分支合成一个所有字段都可选的字典，会允许“状态为拦截却附带待审事件”这种矛盾组合。
 
-**静态类型之外的校验**　反序列化后需要显式检查字段、取值、关联和跨字段规则。即使 `copy_id` 是合法字符串，仍要验证它是否指向同一 SKU 的候选稿。若 `daily_budget` 大于 `daily_limit`，返回值必须落在拦截分支。当前节点对本例的素材、预算和事实执行显式检查，模型返回由 Pydantic 验证。未实现通用 JSON 输入验证器。
+**静态类型之外的校验**　反序列化后需要显式检查字段、取值、关联和跨字段规则。即使 `copy_id` 是合法字符串，仍要验证它是否指向同一 SKU 的候选稿。若 `daily_budget` 大于 `daily_limit`，返回值必须落在拦截分支。工作流对素材、预算和事实执行显式检查，模型返回由 Pydantic 验证。工作台接口由 Pydantic 校验。
 
-**样本粒度**　`SupportOutput` 将同一会话的两次结果装在一份样本中，方便核对从可答到待核实的转换。运行时的单轮状态、任务编号和重试信息属于编排层，不写入现有业务样本。
+**记录粒度**　`SupportOutput` 将同一会话的两次结果装在一份样本中，方便核对从可答到待核实的转换。运行时的单轮状态、任务编号和重试信息属于编排层，不写入现有业务样本。
 
 ## OpenAI 结构化生成
 
@@ -395,11 +374,13 @@ sequenceDiagram
 | 模型拒答、响应不完整或字段越界 | 停止生成，不能沿用未经校验的文本，也不产生下游通知 |
 | 瞬时网络故障 | SDK 设置 30 秒超时和最多一次重试。重试范围只包含生成请求 |
 
-**约束的代价**　这是一项封闭的措辞选择任务。仅要求 JSON 格式正确仍可能返回 `Der gesamte Becher ist spülmaschinengeeignet.`（整杯可机洗）。离线基准稿为 `Der Becherkörper ist spülmaschinengeeignet. Den Deckel bitte von Hand spülen.`（杯身可机洗，杯盖请手洗）。受限字段可以排除该错误，但无法覆盖任意商品。若开放自由生成，需要额外校验部件、单位、例外条件和未证实的承诺。
+**约束的代价**　文案服务仅在已核准的措辞中选择。仅要求 JSON 格式正确仍可能返回 `Der gesamte Becher ist spülmaschinengeeignet.`（整杯可机洗）。标准表述为 `Der Becherkörper ist spülmaschinengeeignet. Den Deckel bitte von Hand spülen.`（杯身可机洗，杯盖请手洗）。受限字段可以排除该错误，但无法覆盖任意商品。若开放自由生成，需要额外校验部件、单位、例外条件和未证实的承诺。
 
 ## MySQL 与 Redis Cluster 状态管理
 
-**设计决策**　将商品事实、工作流执行进度和短期会话信息分开保存。事实的有效性由其来源版本决定，工作流恢复依赖检查点，短期缓存失效后应能从可信来源重建。
+**本地数据边界**　[工作区存储](cupdesk/workspace.py)负责保存素材、咨询、方案与周报。服务运行期间由单个进程持有状态，适合本机单人使用。无需配置数据库。不要通过多个服务进程同时修改同一个文件。
+
+**多实例架构**　若需要多实例写入、并发审核和跨节点恢复，应把事实版本、任务进度和缓存分别管理。以下是迁移时的状态归属和一致性要求。
 
 | 状态 | 拟议归属 | 读取与恢复方式 |
 | --- | --- | --- |
@@ -421,11 +402,9 @@ sequenceDiagram
 - **迟到的写入**　两轮请求交错时，旧一轮可能更晚完成。缓存更新需原子比较会话版本，拒绝旧版本覆盖新摘要。键过期后先按持久化状态重建版本基线，不能将迟到结果直接当作新会话。
 - **故障恢复**　Redis Cluster 异步复制存在故障切换期间丢失近期写入的可能。缓存不可用时可回查检查点与当前商品事实。若无法确认原会话，暂停恢复，禁止仅凭 SKU 拼接其他顾客的上下文。
 
-**取舍**　仅有当前两条事实和静态会话时，无需引入集群。需要跨实例共享短期状态，且缓存容量或吞吐确有分片需求时，再承担分槽、失效和故障恢复的成本。
-
 ## Neo4j 指标血缘
 
-**设计决策**　MySQL 提供汇总数与口径版本，Neo4j 描述指标、来源字段和归因规则的依赖。只有两行周汇总时直接复算就足够。多份报表复用同一指标、经常需要追查定义变更的影响范围时，才有维护血缘图的价值。
+工作台使用本地周汇总直接复算。扩展至指标目录时，可由 MySQL 提供版本化的汇总和口径，由 Neo4j 描述指标、来源字段和归因规则的依赖。多份报表复用同一指标、经常需要追查定义变更的影响范围时，才有维护血缘图的价值。
 
 ### 从指标追溯到来源
 
@@ -446,7 +425,7 @@ flowchart LR
 
 ### 可复算样本
 
-**数据隔离**　`analytics.input.ad_id` 指向历史广告 `AD-DE-01`。该记录与待审方案 `PLAN-DE-02` 仅共享商品和市场，其历史指标不归入待审方案。
+**数据隔离**　`analytics.input.ad_id` 指向历史广告 `AD-DE-01`。该记录与待审方案 `PLAN-DE-02` 仅共享商品和市场，其历史指标不归入待审方案。网页录入的新计数保存在同一份独立报表中。
 
 **聚合规则**　`analytics.input.weeks` 按点击发生的当地自然周分组，时区为 `Europe/Berlin`，区间含首尾日。点击后 7 天内的订单按最后一次广告点击归属，同一订单只计一次。两个观察窗均已结束。
 
@@ -461,7 +440,7 @@ flowchart LR
 
 ## 广告渠道适配
 
-**设计决策**　`AdsInput` 只表达商品、素材、受众、渠道、币种及预算。内部规则先检查方案，再由渠道适配层判断能否准确表达预算单位和周期。当前流程止于待审核或超限拦截。
+**设计决策**　`AdsInput` 只表达商品、素材、受众、渠道、币种及预算。内部规则先检查方案，再由渠道适配层判断能否准确表达预算单位和周期。工作区允许内部审批并导出方案。渠道侧的账号绑定、扣费与实际投递由运营人员另行处理。
 
 | 边界 | 样本映射 | 必须保留的语义 |
 | --- | --- | --- |
@@ -495,28 +474,27 @@ flowchart LR
 
 **回归方法**　固定样例集、事实版本与模型配置，每次只改变一个因素。若调整召回方法后清洗答复出错，沿同一条执行轨迹对比候选集、核验结果和最终草稿。正确事实未被召回时先排查过滤与检索，证据已经进入模型上下文时再查生成与校验。
 
-以上为拟议用例和观测点。当前没有模型运行记录、线上评测得分或性能提升数据。四组样本只能验证边界条件，无法据此估计线上准确率。
+以上为拟议用例和观测点。工作台不向 LangSmith 发送会话记录。四组样本只能验证边界条件，无法据此估计线上准确率。
 
-## 验证范围
+## 测试
 
-[自动化测试](tests/test_workflow.py)先移除四个模块的预期输出和超预算对照，再运行真实 LangGraph 工作流，逐字段比对返回值及 [v1 事件样本](examples/review-requested.v1.json)。其余测试覆盖输入变更、资料缺失、素材错配、预算边界、零分母、观察窗及重复消息。
+```shell
+python -m unittest discover -s tests -v
+```
 
-- **默认测试**　使用 OpenAI 官方 SDK 和模拟 HTTP 传输验证 Responses 请求、合法输出、拒答与越界文本。不调用真实付费模型。
-- **RabbitMQ 集成测试**　单独设置 `CUPDESK_TEST_AMQP_URL` 后执行相同测试命令。对同一收件箱做两次真实队列往返，验证最终只有一条记录。未设置时跳过该项。
-- **首期静态验收**　[原始记录](openspec/changes/add-storefront-ops-showcase/tasks.md)只覆盖首期工作台与契约。Python 阶段的范围见[运行时变更](openspec/changes/add-minimal-agent-runtime/tasks.md)。
+[工作台测试](tests/test_workspace.py)覆盖素材版本、客服事实与交接、A2A 消息及任务查询、审批权限、失败重试、报表复算、并发写入和重启恢复。[批处理测试](tests/test_workflow.py)从输入独立复算结果，通过官方 OpenAI SDK 与模拟 HTTP 传输核对请求和错误处理。
 
-没有进行真实渠道投递、数据库读写、跨服务协议联调或故障恢复压测。
+单独设置 `CUPDESK_TEST_AMQP_URL` 时，测试会连接指定的 RabbitMQ 并使用独占临时队列。未设置时跳过两项外部队列测试。基础测试不需要付费模型。
 
 ## 仓库索引
 
-| 路径 | 文件与用途 |
+| 路径 | 职责 |
 | --- | --- |
-| [cupdesk/](cupdesk/) | Python 入口、LangGraph、四个模块及模型和队列适配器 |
-| [requirements.txt](requirements.txt) | 测试使用的 Python 依赖版本 |
-| [tests/](tests/) | 离线测试和可选的 RabbitMQ 集成测试 |
-| [web/](web/) | 四个 HTML 入口与共用 [styles.css](web/styles.css) |
-| [contracts/ports.pyi](contracts/ports.pyi) | 输入输出类型、业务入口及只读工具签名 |
-| `examples/` | [结构化样本](examples/cup-450.json) · [待审事件 v1](examples/review-requested.v1.json) |
-| [config/integrations.example.json](config/integrations.example.json) | 首期设计占位配置，运行时不读取 |
-| [运行时规格](openspec/changes/add-minimal-agent-runtime/specs/agent-runtime/spec.md) | [设计](openspec/changes/add-minimal-agent-runtime/design.md) · [实施记录](openspec/changes/add-minimal-agent-runtime/tasks.md) |
-| [openspec/](openspec/) | [提案](openspec/changes/add-storefront-ops-showcase/proposal.md) · [设计](openspec/changes/add-storefront-ops-showcase/design.md) · [架构规格](openspec/changes/add-storefront-ops-showcase/specs/architecture-reference/spec.md) · [工作台规格](openspec/changes/add-storefront-ops-showcase/specs/ops-workspace/spec.md) · [任务与验收](openspec/changes/add-storefront-ops-showcase/tasks.md) |
+| [web/](web/) | 工作台界面和共用样式。离线参考页包括[内容](web/content.html)、[客服](web/support.html)、[投放](web/ads.html)、[数分](web/analytics.html)，可单独打开查看固定输入输出 |
+| [server.py](cupdesk/server.py) · [workspace.py](cupdesk/workspace.py) | 本地 HTTP 接口、审核状态与原子存储 |
+| [operations.py](cupdesk/operations.py) · [knowledge.py](cupdesk/knowledge.py) | 商品文案、客服状态图和 MCP 工具 |
+| [planning.py](cupdesk/planning.py) · [rabbitmq.py](cupdesk/rabbitmq.py) | A2A 任务、预算判断、通知与重试 |
+| [workflow.py](cupdesk/workflow.py) · [agents.py](cupdesk/agents.py) | 批处理执行图和商品规则 |
+| [model.py](cupdesk/model.py) · [ports.pyi](contracts/ports.pyi) | OpenAI 适配器与静态类型契约 |
+| [examples/](examples/) · [config/](config/) | 合成数据及停用的集成配置。运行时配置通过参数和环境变量注入 |
+| [工作台规格](openspec/changes/operations-workspace/specs/operations-workspace/spec.md) · [实施记录](openspec/changes/operations-workspace/tasks.md) | 业务约束与验收范围 |

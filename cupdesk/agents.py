@@ -1,4 +1,4 @@
-"""四个单商品样例节点的业务规则。只读取输入，不加载预期结果。"""
+"""内容、客服、投放和数分的业务规则。"""
 
 from __future__ import annotations
 
@@ -37,14 +37,14 @@ def _care(facts: Facts) -> dict:
 
 def revise_copy(request: ContentInput, facts: Facts, model: str | None = None) -> ContentOutput:
     if request["locale"] != "de-DE" or set(request["fact_ids"]) != {"FACT-VOL", "FACT-CARE"}:
-        raise ValueError("本例只处理具有容量和清洗依据的德语稿件。")
+        raise ValueError("德语稿件必须提供容量和清洗依据。")
     care = _care(facts)
     capacity = facts.get("FACT-VOL", {}).get("capacity_ml")
     if type(capacity) is not int or capacity <= 0:
         raise ValueError("缺少有效的容量依据。")
     original = request["original_de"]
     if "gesamte becher ist spülmaschinengeeignet" not in original.casefold():
-        raise ValueError("原稿超出本例的整杯机洗纠错范围。")
+        raise ValueError("当前规则只适用于整杯机洗的错误声明。")
     description = (
         generate_copy(model, original, care)
         if model
@@ -64,11 +64,11 @@ def draft_reply(request: SupportInput, facts: Facts) -> SupportOutput:
     if request["locale"] != "de-DE" or not all(
         part in question for part in ("becher", "deckel", "spülmaschine")
     ):
-        raise ValueError("首问不在本例的清洗问答范围内。")
+        raise ValueError("首问不属于杯身和杯盖的清洗咨询。")
     _care(facts)
     follow_up = request["follow_up_de"]
     if not any(term in follow_up.casefold() for term in ("zwölf stunden", "12 stunden")):
-        raise ValueError("追问超出本例的 12 小时保温核实范围。")
+        raise ValueError("未发现需要核实的 12 小时保温声明。")
     if set(facts) != {"FACT-VOL", "FACT-CARE"}:
         raise ValueError("追问或商品资料已变化，需要重新核实保温依据。")
     return {

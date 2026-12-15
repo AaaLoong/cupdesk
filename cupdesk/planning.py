@@ -1,0 +1,178 @@
+"""A2A 方案任务与审核通知。任务完成和人工审批独立。"""
+
+import asyncio
+from uuid import UUID, uuid4
+
+from a2a.server.agent_execution import AgentExecutor
+from a2a.server.context import ServerCallContext
+from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
+from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
+from a2a.types import (
+    AgentCapabilities,
+    AgentCard,
+    AgentInterface,
+    AgentSkill,
+    Message,
+    Part,
+    Role,
+    SendMessageRequest,
+    Task,
+    TaskState,
+    TaskStatus,
+)
+from aio_pika.exceptions import AMQPException
+from google.protobuf.json_format import MessageToDict, ParseDict
+from google.protobuf.struct_pb2 import Value
+
+from .agents import prepare_plan, review_event
+from .rabbitmq import ReviewInbox, deliver
+from .workspace import Conflict, Proposal, new_id, stamp
+
+
+def part(payload):
+    return Part(data=ParseDict(payload, Value()), media_type="application/json")
+
+
+class PlanExecutor(AgentExecutor):
+    def __init__(self, workspace, url: str | None):
+        self.workspace = workspace
+        self.url = url
+        self.lock = asyncio.Lock()
+        self.inbox = ReviewInbox()
+
+    def record(self, proposal, request_id, task_id):
+        def write(state):
+            for previous in state["plans"]:
+                if previous["request_id"] == request_id:
+                    if any(previous[k] != v for k, v in proposal.model_dump().items()):
+                        raise Conflict("同一请求的内容已改变。")
+                    return previous
+            copy = self.workspace.find(state, "copies", "copy_id", proposal.copy_id)
+            data = {**self.workspace.defaults["ads"], **proposal.model_dump()}
+            verdict = prepare_plan(data, copy)
+            row = {
+                **data,
+                "plan_id": new_id("PLAN"),
+                "task_id": task_id,
+                "request_id": request_id,
+                "status": verdict["status"],
+                "created_at": stamp(),
+                "delivery": "none",
+            }
+            if verdict["status"] == "blocked":
+                row["reason"] = verdict["reason"]
+            else:
+                verdict.update(plan_id=row["plan_id"], event_id=new_id("EVT"))
+                row["event"] = review_event(data, verdict)
+                row["delivery"] = "queued" if self.url else "ready"
+                row["transport"] = "RabbitMQ" if self.url else "local"
+            state["plans"].insert(0, row)
+            return row
+
+        return self.workspace.update(write)
+
+    async def dispatch(self, plan_id):
+        async with self.lock:
+            row = self.workspace.find(self.workspace.snapshot(), "plans", "plan_id", plan_id)
+            if row["delivery"] not in ("queued", "retry"):
+                return row
+            if not self.url:
+                raise Conflict("请启用 RabbitMQ 后重试通知。")
+            try:
+                await asyncio.wait_for(deliver(row["event"], self.url, self.inbox), timeout=15)
+                status = "ready"
+            except (TimeoutError, AMQPException, OSError, ValueError, RuntimeError):
+                status = "retry"
+
+            def finish(state):
+                plan = self.workspace.find(state, "plans", "plan_id", plan_id)
+                plan["delivery"] = status
+                return plan
+
+            return self.workspace.update(finish)
+
+    async def execute(self, context, event_queue):
+        updater = TaskUpdater(event_queue, context.task_id, context.context_id)
+        await event_queue.enqueue_event(
+            Task(
+                id=context.task_id,
+                context_id=context.context_id,
+                history=[context.message],
+                status=TaskStatus(state=TaskState.TASK_STATE_SUBMITTED),
+            )
+        )
+        await updater.start_work()
+        try:
+            parts = context.message.parts
+            if len(parts) != 1 or not parts[0].HasField("data"):
+                raise ValueError
+            args = MessageToDict(parts[0].data)
+            if not isinstance(args, dict):
+                raise TypeError("方案参数必须是 JSON 对象。")
+            amount = args.get("daily_budget")
+            # A2A 的 protobuf Value 用双精度数承载 JSON 数字。
+            if isinstance(amount, float) and amount.is_integer():
+                args["daily_budget"] = int(amount)
+            proposal = Proposal.model_validate(args)
+            request_id = str(UUID(context.message.message_id))
+            row = self.record(proposal, request_id, context.task_id)
+            if row["delivery"] == "queued":
+                row = await self.dispatch(row["plan_id"])
+        except (KeyError, ValueError, TypeError):
+            await updater.reject(
+                message=updater.new_agent_message([Part(text="请检查候选稿、日预算和请求编号。")])
+            )
+            return
+        await updater.add_artifact([part(row)], name="plan")
+        await updater.complete()
+
+    async def cancel(self, context, event_queue):
+        from a2a.utils.errors import TaskNotCancelableError
+
+        raise TaskNotCancelableError()
+
+
+class Planner:
+    def __init__(self, workspace, base_url, url=None):
+        self.executor = PlanExecutor(workspace, url)
+        self.card = AgentCard(
+            name="Cupdesk 方案审核",
+            description="核对候选稿与日预算，生成审核请求或超限判定。",
+            version="1.0.0",
+            capabilities=AgentCapabilities(),
+            supported_interfaces=[
+                AgentInterface(
+                    url=base_url + "/a2a", protocol_binding="JSONRPC", protocol_version="1.0"
+                )
+            ],
+            default_input_modes=["application/json"],
+            default_output_modes=["application/json"],
+            skills=[
+                AgentSkill(
+                    id="prepare_plan",
+                    name="预算核验",
+                    tags=["ads"],
+                    description="提交 copy_id 与 daily_budget，使用 UUID 标识请求。",
+                )
+            ],
+        )
+        self.handler = DefaultRequestHandler(
+            agent_executor=self.executor, task_store=InMemoryTaskStore(), agent_card=self.card
+        )
+
+    def routes(self):
+        return create_agent_card_routes(self.card) + create_jsonrpc_routes(self.handler, "/a2a")
+
+    async def submit(self, proposal: Proposal, request_id: UUID | None):
+        message = Message(
+            message_id=str(request_id or uuid4()),
+            role=Role.ROLE_USER,
+            parts=[part(proposal.model_dump())],
+        )
+        task = await self.handler.on_message_send(
+            SendMessageRequest(message=message), ServerCallContext()
+        )
+        if task.status.state != TaskState.TASK_STATE_COMPLETED:
+            raise Conflict("任务未受理，请核对候选稿与请求编号。")
+        return MessageToDict(task.artifacts[0].parts[0].data)

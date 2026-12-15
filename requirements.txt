@@ -4,3 +4,8 @@ openai==2.54.0
 aio-pika==9.6.2
 pydantic==2.14.4
 httpx==0.29.0
+fastapi==0.168.1
+uvicorn==0.57.0
+mcp==1.30.0
+a2a-sdk[http-server]==1.4.1
+tzdata==2026.6

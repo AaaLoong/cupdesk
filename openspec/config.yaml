@@ -4,12 +4,11 @@ context: |
   Language: zh-CN
   All artifacts must be written in zh-CN.
   Keep OpenSpec structural headings and SHALL/MUST keywords in English.
-  Cupdesk 是用虚构商品和合成数据独立设计的跨境独立站运营样例。面向 GitHub 阅读，支持本地离线查看。
-  四个业务页提供静态交互。Python 最小工作流读取本地样本，可显式启用 OpenAI 和 RabbitMQ。
-  不连接数据库。持久化、线上评测和渠道投递只写设计和样例。
+  Cupdesk 是面向德国市场的独立站运营工作台。产品资料、候选稿、客服交接、广告审核和历史指标有独立的状态边界。
+  Python 服务在本机运行，使用本地 JSON 保存工作区。OpenAI 与 RabbitMQ 按需启用。审核与广告投递分离。
 
 operations:
   apply:
     guidance:
-      - 从当前变更的设计和规格获取素材，所有项目文件都放在 Cupdesk 项目根目录内，避免引入无关资料。
-      - 完成并核验每项任务后再勾选。交付时说明打开方式、实际检查结果与未实现的能力。
+      - 保持产品数据、运行记录和凭据分离。
+      - 按场景验收，记录启动方式和外部依赖边界。
