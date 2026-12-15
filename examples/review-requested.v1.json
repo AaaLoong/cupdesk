@@ -1,0 +1,8 @@
+{
+  "event_id": "EVT-DE-02",
+  "event_type": "ad_plan.review_requested",
+  "version": 1,
+  "sku": "CUP-450",
+  "copy_id": "COPY-DE-02",
+  "plan_id": "PLAN-DE-02"
+}

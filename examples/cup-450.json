@@ -1,0 +1,122 @@
+{
+  "product": {
+    "sku": "CUP-450",
+    "name": "随行杯",
+    "market": "德国",
+    "locale": "de-DE"
+  },
+  "facts": {
+    "FACT-VOL": {
+      "capacity_ml": 450
+    },
+    "FACT-CARE": {
+      "body": "杯身可机洗",
+      "lid": "杯盖须手洗"
+    }
+  },
+  "content": {
+    "input": {
+      "sku": "CUP-450",
+      "locale": "de-DE",
+      "fact_ids": [
+        "FACT-VOL",
+        "FACT-CARE"
+      ],
+      "original_de": "Der gesamte Becher ist spülmaschinengeeignet."
+    },
+    "output": {
+      "original_status": "rejected",
+      "copy_id": "COPY-DE-02",
+      "status": "candidate",
+      "title_de": "Reisebecher · 450 ml",
+      "description_de": "Der Becherkörper ist spülmaschinengeeignet. Den Deckel bitte von Hand spülen."
+    }
+  },
+  "support": {
+    "input": {
+      "sku": "CUP-450",
+      "locale": "de-DE",
+      "question_de": "Dürfen Becher und Deckel zusammen in die Spülmaschine?",
+      "follow_up_de": "Bleibt mein Kaffee zwölf Stunden heiß?"
+    },
+    "output": {
+      "reply": {
+        "status": "draft",
+        "answer_de": "Nein, nur der Becherkörper darf in die Spülmaschine. Bitte spülen Sie den Deckel von Hand.",
+        "fact_id": "FACT-CARE"
+      },
+      "follow_up": {
+        "status": "needs_human_review",
+        "reason": "商品资料未说明保温时长。",
+        "handoff": {
+          "sku": "CUP-450",
+          "question_de": "Bleibt mein Kaffee zwölf Stunden heiß?",
+          "verify": "请人工核实是否有支持 12 小时保温的测试依据。"
+        }
+      }
+    }
+  },
+  "ads": {
+    "input": {
+      "sku": "CUP-450",
+      "market": "德国",
+      "copy_id": "COPY-DE-02",
+      "audience": "德国通勤人群",
+      "channel": "Google Ads 搜索广告",
+      "currency": "EUR",
+      "daily_budget": 35,
+      "daily_limit": 40
+    },
+    "output": {
+      "plan_id": "PLAN-DE-02",
+      "status": "pending_review",
+      "event_id": "EVT-DE-02"
+    },
+    "counterexample": {
+      "currency": "EUR",
+      "daily_budget": 45,
+      "daily_limit": 40,
+      "status": "blocked",
+      "reason": "日预算超出上限 5 欧元，不进入审核。"
+    }
+  },
+  "analytics": {
+    "input": {
+      "sku": "CUP-450",
+      "market": "德国",
+      "ad_id": "AD-DE-01",
+      "question": "点击多了一半，为什么订单没涨？",
+      "timezone": "Europe/Berlin",
+      "group_by": "按点击发生的当地自然周分组，含首尾日。",
+      "attribution": "点击后 7 天内的订单归给最后一次广告点击，同一订单只计一次。",
+      "windows_closed": true,
+      "weeks": [
+        {
+          "start": "2026-03-02",
+          "end": "2026-03-08",
+          "clicks": 200,
+          "attributed_orders": 12
+        },
+        {
+          "start": "2026-03-09",
+          "end": "2026-03-15",
+          "clicks": 300,
+          "attributed_orders": 12
+        }
+      ]
+    },
+    "output": {
+      "status": "descriptive_only",
+      "click_change_pct": 50,
+      "order_change": 0,
+      "previous_cvr_pct": 6,
+      "current_cvr_pct": 4,
+      "cvr_change_pp": -2,
+      "conclusion": "转化率下降抵消了点击增长，两周各有 12 笔归因订单。仅凭汇总数据无法确定原因。",
+      "hypotheses": [
+        "新增点击是否集中在转化率较低的人群？",
+        "各渠道的点击占比是否发生了变化？"
+      ]
+    }
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "dashscope": {
+    "purpose": "模型调用入口",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_DASHSCOPE_KEY"
+  },
+  "mysql": {
+    "purpose": "商品事实与版本、历史汇总和指标口径",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_MYSQL_KEY"
+  },
+  "milvus": {
+    "purpose": "跨语种检索商品资料候选",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_MILVUS_KEY"
+  },
+  "redis_cluster": {
+    "purpose": "短期会话状态与恢复点",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_REDIS_CLUSTER_KEY"
+  },
+  "neo4j": {
+    "purpose": "指标与来源字段的依赖关系",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_NEO4J_KEY"
+  },
+  "mq": {
+    "purpose": "通知审核收件箱并按事件编号去重",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_MQ_KEY"
+  },
+  "langsmith": {
+    "purpose": "对照四组样本的预期判定",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_LANGSMITH_KEY"
+  },
+  "google_ads": {
+    "purpose": "德国搜索广告方案的示例渠道",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_GOOGLE_ADS_KEY"
+  },
+  "meta": {
+    "purpose": "备选营销渠道",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_META_KEY"
+  },
+  "tiktok_marketing_api": {
+    "purpose": "备选营销渠道",
+    "enabled": false,
+    "endpoint": "",
+    "credential_env": "CUPDESK_TIKTOK_MARKETING_API_KEY"
+  }
+}
