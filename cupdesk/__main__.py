@@ -27,6 +27,7 @@ def serve() -> None:
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--open", action="store_true", help="在浏览器中打开工作台")
     parser.add_argument("--model", help="用于文案校对的 OpenAI 模型")
+    parser.add_argument("--router-model", help="使用 OpenAI 分类运营对话，默认在本地识别意图")
     parser.add_argument("--rabbitmq", action="store_true", help="通过 RabbitMQ 处理审核通知")
     args = parser.parse_args(sys.argv[2:])
     if not 1 <= args.port <= 65535:
@@ -35,7 +36,9 @@ def serve() -> None:
     if args.rabbitmq and not broker:
         parser.error("请设置 CUPDESK_AMQP_URL。")
     try:
-        app = create_app(port=args.port, model=args.model, amqp_url=broker)
+        app = create_app(
+            port=args.port, model=args.model, router_model=args.router_model, amqp_url=broker
+        )
     except ValueError as exc:
         parser.error(str(exc))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=args.port))

@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .knowledge import SOURCE
 from .operations import CopyRequest, Operations, Question
 from .planning import Planner
+from .router import ChatInput, Router
 from .workspace import Conflict, Form, Proposal, Report, Workspace
 
 ROOT = SOURCE.parents[1]
@@ -31,13 +32,16 @@ class Review(Form):
     note: str = Field(default="", max_length=500)
 
 
-def create_app(path: Path | None = None, *, port=8790, model=None, amqp_url=None):
-    if model and not os.getenv("OPENAI_API_KEY"):
+def create_app(
+    path: Path | None = None, *, port=8790, model=None, amqp_url=None, router_model=None
+):
+    if (model or router_model) and not os.getenv("OPENAI_API_KEY"):
         raise ValueError("启用模型需设置 OPENAI_API_KEY。")
     data = json.loads(SOURCE.read_text("utf-8"))
     workspace = Workspace(path or ROOT / ".cupdesk" / "workspace.json", data)
     operations = Operations(workspace, model)
     planner = Planner(workspace, f"http://127.0.0.1:{port}", amqp_url)
+    router = Router(operations, planner, router_model)
     app = FastAPI(title="Cupdesk", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.router.routes.extend(planner.routes())
@@ -85,10 +89,34 @@ def create_app(path: Path | None = None, *, port=8790, model=None, amqp_url=None
     async def model_error(request, exc):
         return JSONResponse({"error": "模型服务暂不可用，未保存候选稿。"}, 502)
 
+    @app.get("/api/chat")
+    async def threads():
+        return {
+            "router_model": bool(router_model),
+            "model": bool(model),
+            "threads": [
+                {
+                    "id": t["id"],
+                    "title": t["title"],
+                    "count": len(t["turns"]),
+                    "updated_at": t["turns"][-1]["created_at"],
+                }
+                for t in router.threads()
+            ],
+        }
+
+    @app.get("/api/chat/{conversation_id}")
+    async def conversation(conversation_id: UUID):
+        return workspace.find({"threads": router.threads()}, "threads", "id", str(conversation_id))
+
+    @app.post("/api/chat")
+    async def chat(body: ChatInput, idempotency_key: Annotated[UUID | None, Header()] = None):
+        return await router.send(body, idempotency_key)
+
     @app.get("/api/state")
     async def state():
         return {
-            **workspace.snapshot(),
+            **{k: v for k, v in workspace.snapshot().items() if k != "conversations"},
             **workspace.catalog,
             "report": workspace.metrics(),
             "budget": workspace.defaults["ads"],
@@ -143,6 +171,7 @@ def create_app(path: Path | None = None, *, port=8790, model=None, amqp_url=None
         )
 
     @app.get("/")
+    @app.get("/chat")
     @app.get("/content")
     @app.get("/support")
     @app.get("/ads")
@@ -152,7 +181,7 @@ def create_app(path: Path | None = None, *, port=8790, model=None, amqp_url=None
 
     @app.get("/{asset}")
     async def static(asset: str):
-        if asset not in {"styles.css", "app.css", "app.js"}:
+        if asset not in {"styles.css", "app.css", "app.js", "chat.js", "chat.css"}:
             return JSONResponse({"error": "未找到资源。"}, 404)
         return FileResponse(WEB / asset)
 

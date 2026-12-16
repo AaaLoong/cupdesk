@@ -42,7 +42,8 @@ TERMS = {
     ),
 }
 UNVERIFIED = re.compile(
-    r"保温|小时|温度|保冷|密封|漏水|材质|微波|运输|发货|退货|"
+    r"保温|小时|温度|保冷|密封|漏水|材质|微波|运输|发货|退货|价格|多少钱|运费|"
+    r"preis|kostet|kosten|price|shipping|versandkosten|"
     r"stunde|warm|heiß|heiss|kalt|dicht|material|mikrowelle|versand|liefer|garantie|"
     r"therm|hour|leak|temperatur|度数|grad|°"
 )

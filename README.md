@@ -4,9 +4,9 @@
 
 **德国站商品运营工作台**
 
-从德语商品文案到广告审核，让运营、客服与投放使用同一份商品资料。
+用一条消息校对德语文案、处理客户咨询、提交广告方案并复盘转化。
 
-[快速启动](#快速启动) · [工作流程](#工作流程) · [系统架构](#系统架构) · [接口与数据](#接口与数据) · [测试](#测试)
+[快速启动](#快速启动) · [统一对话](#统一对话) · [LangGraph Router](#langgraph-router) · [系统架构](#系统架构) · [接口与数据](#接口与数据) · [测试](#测试)
 
 [LangGraph](#langgraph-状态编排) · [检索与核验](#rag-与-milvus-证据检索) · [A2A](#a2a-任务交接) · [MCP](#mcp-只读工具) · [RabbitMQ](#mq-异步审核通知) · [OpenAI](#openai-结构化生成)
 
@@ -18,6 +18,7 @@ Cupdesk 将商品事实、文案版本、客服交接与审核记录关联到同
 
 | 工作区 | 日常操作 | 交付结果 |
 | --- | --- | --- |
+| 运营助手 | 用自然语言描述一项或多项任务，跨轮补充预算与素材 | 一份汇总、分项结果和原始记录链接 |
 | 内容创作 | 对照部件清洗要求校对德语原稿，选择标准或精简表达 | 带编号的候选稿，可复制或用于新方案 |
 | 客户服务 | 输入德语或中文咨询，核查容量及清洗依据 | 德语答复草稿，或保留问题并登记人工答复 |
 | 广告投放 | 选择素材版本、填写欧元日预算、审核或驳回 | 通过后导出包含原稿、方案及审核意见的 JSON |
@@ -35,6 +36,54 @@ python -m cupdesk serve --open
 ```
 
 默认访问 [本地工作台](http://127.0.0.1:8790/)，可用 `--port` 修改端口。工作区文件位于 `.cupdesk/workspace.json`，自动排除在 Git 之外。无需数据库、模型密钥或消息服务即可使用基本流程。
+
+## 统一对话
+
+启动后首页直接进入 **运营助手**。输入任务后按 Enter 发送，Shift + Enter 换行。常用任务会先填入输入框，可以在发送前编辑。
+
+> 写一版精简的德语清洗文案，回复顾客能否保温 12 小时，用新稿提交 35 欧元的投放方案，再比较两周转化率。
+
+助手按任务依赖调用四个模块，返回一份汇总。以下结果基于随附商品资料和默认周报。
+
+| 模块 | 本轮处理结果 | 后续操作 |
+| --- | --- | --- |
+| 内容 | 保存区分杯身机洗、杯盖手洗的德语候选稿 | 打开对应版本，复制原文 |
+| 客服 | 商品资料没有保温时长依据，问题进入待核实列表 | 核实后登记人工答复 |
+| 投放 | 引用本轮新稿，35 欧元在限额内，生成待审方案 | 打开对应方案，由运营人员决定通过或驳回 |
+| 数分 | 点击由 200 增至 300，订单均为 12 笔，转化率从 6% 降至 4% | 打开周报核对分子与分母 |
+
+**连续对话**　先发送「写一版德语文案，用它提交广告方案」，助手会保存稿件并询问预算。接着回复「35 欧元」即可沿用这份稿件。再发「改成 45 欧元」，系统保留原方案，另存一条超限判定。新对话不会自动继承其他会话的素材，可通过明确的 COPY 编号或「使用最新稿」指定版本。
+
+**记录与权限**　会话保存在本机工作区，刷新后可继续，历史结果反映当时的处理状态。点击「查看记录」可核对当前状态。审批、驳回、导出和登记人工答复仍需在对应业务页操作。对话不会向顾客发送消息，也不会触发广告投递。
+
+## LangGraph Router
+
+[统一调度图](cupdesk/router.py)位于对话接口与业务模块之间。[意图识别](cupdesk/intents.py)产出本轮任务集合和显式参数。四个独立页面与对话调用同一套业务逻辑，使用同一份本地记录。
+
+```mermaid
+flowchart TD
+  U("用户消息与会话上下文") --> R{"Router<br/>识别意图与参数"}
+  R -->|改稿| W("内容 Agent")
+  R -->|咨询| S("客服 Agent · MCP")
+  R -->|已有素材| A("投放 Agent · A2A")
+  R -->|周报| N("数分 Agent")
+  W -->|同轮还需投放| A
+  W -->|无需投放| E("汇总结果")
+  S --> E
+  A --> E
+  N --> E
+  R -->|没有匹配任务| E
+  E --> C("保存对话与记录引用")
+  classDef agent fill:#eeedff,stroke:#8178df,color:#292160
+  classDef control fill:#e0f5f1,stroke:#65aa9e,color:#164e44
+  class W,S,A,N agent
+  class R,E control
+```
+
+1. **选择任务**　[条件路由](https://docs.langchain.com/oss/python/langgraph/workflows-agents)只激活命中的分支。未匹配到任务时返回使用提示。默认本地识别，启用模型后只接收限定的意图标签，金额、素材编号和可执行操作仍由本地代码核对。
+2. **传递依赖**　文案、客服和数分可以并行。若同轮还要提交投放方案，Router 不直接启动投放，改由内容节点完成后传递新稿编号。改稿失败则跳过投放，避免引用旧稿。
+3. **等待汇合**　各节点返回独立结果，由列表 reducer 合并。不同分支的执行步数可能不同，汇总节点使用 [`defer=True`](https://reference.langchain.com/python/langgraph/graph/state/StateGraph/add_node) 等待其余工作完成，按内容、客服、投放、数分的顺序生成一份答复。某个工具暂不可用时，其他分支的有效结果仍会保留。
+4. **处理重试**　同一请求标识的已完成消息可直接重放结果。标识相同而消息不同会返回冲突。投放请求复用原标识，避免重复生成业务方案。各模块分别落盘，跨模块操作不构成一个数据库事务。
 
 ## 工作流程
 
@@ -66,6 +115,7 @@ flowchart LR
 | 方式 | 配置 | 数据流向 |
 | --- | --- | --- |
 | `python -m cupdesk serve` | 默认本地模式 | 文案、答复、审核和周报保存在本机 |
+| `python -m cupdesk serve --router-model MODEL_ID` | 设置 `OPENAI_API_KEY`，选择支持结构化输出的模型 | 当前整条消息发送给 OpenAI 分类，不附带历史对话。分类失败时回退到本地规则 |
 | `python -m cupdesk serve --model MODEL_ID` | 在环境变量 `OPENAI_API_KEY` 中提供凭据，将 `MODEL_ID` 替换为支持结构化输出的模型 | 仅发送待校对原稿与清洗条件，可能产生模型调用费用 |
 | `python -m cupdesk serve --rabbitmq` | 在环境变量 `CUPDESK_AMQP_URL` 中提供连接地址 | 仅发送预算内方案的待审事件，送达后允许人工审核 |
 | `python -m cupdesk` | 单次批处理，可加 `--budget 45` | 读取合成输入并在终端打印结果，不修改网页工作区 |
@@ -74,7 +124,9 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  UI("浏览器工作台") --> API("FastAPI · 本地同源接口")
+  UI("运营助手") --> ROUTER("FastAPI · LangGraph Router")
+  ROUTER --> API("共享业务服务")
+  PAGES("独立业务页") --> API
   API --> COPY("文案校对")
   API --> G("LangGraph · 客服")
   G --> MCP("MCP · 只读商品工具")
@@ -99,6 +151,9 @@ flowchart TB
 | 接口 | 作用 | 状态约束 |
 | --- | --- | --- |
 | `GET /api/state` | 读取商品、候选稿、咨询、方案和周报 | 刷新或重启后重新加载已保存记录 |
+| `POST /api/chat` | 提交 `message`，继续会话时携带 `conversation_id` | 支持 UUID 格式的 `Idempotency-Key`，返回会话编号及本轮任务、汇总和记录引用 |
+| `GET /api/chat` | 获取会话目录及模型启用状态 | 按最后活动时间排序 |
+| `GET /api/chat/{conversation_id}` | 恢复历史消息和分项结果 | 读取历史不会再次执行任务 |
 | `POST /api/copies` | 提交 `original_de` 与 `tone` | 每次校对生成独立素材版本 |
 | `POST /api/questions` | 提交 `question` | 返回草稿或 `needs_human_review` |
 | `POST /api/questions/{id}/resolve` | 登记人工答复 | 只允许处理待核实的问题 |
@@ -150,13 +205,6 @@ flowchart TD
 ## RAG 与 Milvus 证据检索
 
 **工作区检索路径**　当前商品只有两条已知事实。按 SKU 读取资料后，使用中德文词项匹配清洗方式和容量，核验通过后按部件组织答复。默认执行无需向量服务。对未覆盖的属性保留原问题，交由人工核实。
-
-### 两个容易误判的输入
-
-| 输入与待核实主张 | 可用证据 | 预期判定 |
-| --- | --- | --- |
-| `Dürfen Becher und Deckel zusammen in die Spülmaschine?`（杯身与杯盖能否一起机洗） | `FACT-CARE` 分别给出杯身和杯盖的清洗规则 | 不能一起机洗。若只召回杯身条款，仍缺少杯盖依据，不能将适用范围扩大到整杯 |
-| `Bleibt mein Kaffee zwölf Stunden heiß?`（咖啡能否保温 12 小时） | `FACT-VOL` 只有容量，`FACT-CARE` 只有清洗条件 | 即使两条都排在前列，也没有保温时长证据。保留原问题并交接，不能反向断言保温不足 12 小时 |
 
 ### 多语言资料库的扩展方案
 
@@ -482,7 +530,7 @@ flowchart LR
 python -m unittest discover -s tests -v
 ```
 
-[工作台测试](tests/test_workspace.py)覆盖素材版本、客服事实与交接、A2A 消息及任务查询、审批权限、失败重试、报表复算、并发写入和重启恢复。[批处理测试](tests/test_workflow.py)从输入独立复算结果，通过官方 OpenAI SDK 与模拟 HTTP 传输核对请求和错误处理。
+[对话测试](tests/test_router.py)覆盖单任务和组合调度、跨轮补充、旧稿隔离、重复请求、工具失败及模型降级。[工作台测试](tests/test_workspace.py)覆盖素材版本、客服事实与交接、A2A 消息及任务查询、审批权限、失败重试、报表复算、并发写入和重启恢复。[批处理测试](tests/test_workflow.py)从输入独立复算结果，通过官方 OpenAI SDK 与模拟 HTTP 传输核对请求和错误处理。
 
 单独设置 `CUPDESK_TEST_AMQP_URL` 时，测试会连接指定的 RabbitMQ 并使用独占临时队列。未设置时跳过两项外部队列测试。基础测试不需要付费模型。
 
@@ -490,6 +538,7 @@ python -m unittest discover -s tests -v
 
 | 路径 | 职责 |
 | --- | --- |
+| [chat.js](web/chat.js) · [router.py](cupdesk/router.py) · [intents.py](cupdesk/intents.py) | 对话入口、LangGraph 调度图、意图与参数识别 |
 | [web/](web/) | 工作台界面和共用样式。离线参考页包括[内容](web/content.html)、[客服](web/support.html)、[投放](web/ads.html)、[数分](web/analytics.html)，可单独打开查看固定输入输出 |
 | [server.py](cupdesk/server.py) · [workspace.py](cupdesk/workspace.py) | 本地 HTTP 接口、审核状态与原子存储 |
 | [operations.py](cupdesk/operations.py) · [knowledge.py](cupdesk/knowledge.py) | 商品文案、客服状态图和 MCP 工具 |

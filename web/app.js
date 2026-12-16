@@ -2,7 +2,7 @@
 
 const app = document.querySelector("#app");
 const notice = document.querySelector("#notice");
-const page = location.pathname.split("/").pop() || "content";
+const page = location.pathname.split("/").pop() || "chat";
 const questionPresets = {
   "清洗方式": "Dürfen Becher und Deckel zusammen in die Spülmaschine?",
   "商品容量": "Wie viel passt in den Becher?",
@@ -21,7 +21,7 @@ const titles = {
   analytics: ["历史广告分析", "比较两个完整自然周的点击、归因订单和转化率。"],
 };
 let state;
-let selected;
+let selected = new URLSearchParams(location.search).get("record");
 let requestKey;
 let requestBody;
 let noticeTimer;
@@ -315,6 +315,7 @@ app.addEventListener("keydown",event=>{
 });
 
 app.addEventListener("submit",async event=>{
+  if (page==="chat") return;
   event.preventDefault();
   if (busy) return;
   const form=event.target;
@@ -408,6 +409,13 @@ app.addEventListener("input",event=>{
 
 if (location.protocol==="file:") {
   app.innerHTML='<article class="card empty"><h1>打开 Cupdesk</h1><p>运行项目根目录的 start.cmd，启动本地工作区。</p><a class="primary" href="content.html">查看离线预览</a></article>';
+} else if (page==="chat") {
+  document.querySelector('nav a[href="/chat"]').setAttribute("aria-current","page");
+  document.querySelector("#current").textContent="运营助手";
+  document.title="运营助手 · Cupdesk";
+  import("./chat.js").then(({startChat})=>startChat({app,api,html,icon,stamp,message})).catch(()=>{
+    app.innerHTML='<section class="card empty"><h2>无法打开运营助手</h2><p>请检查工作台服务是否已启动。</p><a href="/chat" class="secondary">重新加载</a></section>';
+  });
 } else {
   load().catch(error=>{
     app.innerHTML=`<article class="card empty"><h2>工作区加载失败</h2><p>${html(error.message)}</p>
