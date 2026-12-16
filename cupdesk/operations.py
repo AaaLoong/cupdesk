@@ -6,11 +6,13 @@ from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
+from openai import OpenAIError
 from pydantic import Field
 
 from .agents import _care
 from .knowledge import fact_server, read_facts
 from .model import generate_copy
+from .vectors import FactIndex
 from .workspace import Form, new_id, stamp
 
 
@@ -27,7 +29,9 @@ class Turn(TypedDict, total=False):
     question: str
     facts: dict
     matched: list[str]
+    unsupported: bool
     missing: bool
+    retrieval: str
     status: str
     answer_de: str
     explanation: str
@@ -52,8 +56,7 @@ UNVERIFIED = re.compile(
 def match_claims(state: Turn):
     question = state["question"].casefold()
     matched = [key for key, pattern in TERMS.items() if pattern.search(question)]
-    missing = not matched or bool(UNVERIFIED.search(question))
-    return {"matched": matched, "missing": missing}
+    return {"matched": matched, "unsupported": bool(UNVERIFIED.search(question))}
 
 
 def answer(state: Turn):
@@ -76,14 +79,19 @@ def handoff(state: Turn):
     return {
         "status": "needs_human_review",
         "answer_de": "",
-        "explanation": "当前资料无法覆盖全部问题，请核实后登记答复。",
+        "explanation": (
+            "语义检索暂不可用，请人工核实后登记答复。"
+            if state.get("retrieval") == "unavailable"
+            else "当前资料无法覆盖全部问题，请核实后登记答复。"
+        ),
     }
 
 
 class Operations:
-    def __init__(self, workspace, model: str | None):
+    def __init__(self, workspace, model: str | None, embedding_model: str = ""):
         self.workspace = workspace
         self.model = model
+        self.index = FactIndex(embedding_model) if embedding_model else None
         self.server = fact_server(workspace.catalog)
         graph = StateGraph(Turn)
         graph.add_node("retrieve", self.retrieve)
@@ -107,16 +115,34 @@ class Operations:
         sku = self.workspace.catalog["product"]["sku"]
         return {"facts": await read_facts(self.server, sku)}
 
-    @staticmethod
-    def check(state: Turn):
+    async def check(self, state: Turn):
         if not state["facts"]:
             raise RuntimeError("未能读取商品资料。")
-        return {"missing": state["missing"] or not set(state["matched"]).issubset(state["facts"])}
+        if state["unsupported"]:
+            return {"missing": True, "retrieval": "unsupported"}
+        if state["matched"]:
+            return {
+                "missing": not set(state["matched"]).issubset(state["facts"]),
+                "retrieval": "keyword",
+            }
+        if self.index is None:
+            return {"missing": True, "retrieval": "unmatched"}
+        try:
+            ref = await self.index.search(
+                self.workspace.catalog["product"]["sku"], state["facts"], state["question"]
+            )
+        except (OpenAIError, OSError, ValueError, TypeError, AttributeError, OverflowError):
+            return {"missing": True, "retrieval": "unavailable"}
+        if ref not in state["facts"] or ref not in TERMS:
+            return {"missing": True, "retrieval": "unmatched"}
+        return {"matched": [ref], "missing": False, "retrieval": "vector"}
 
     async def ask(self, question: str):
         with tracing_context(enabled=False):
             turn = await self.graph.ainvoke({"question": question})
-        result = {k: turn[k] for k in ("question", "status", "answer_de", "explanation")}
+        result = {
+            k: turn[k] for k in ("question", "status", "answer_de", "explanation", "retrieval")
+        }
         result.update(ticket_id=new_id("CS"), created_at=stamp(), fact_ids=turn["matched"])
         return self.workspace.append("tickets", result)
 

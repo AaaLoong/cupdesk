@@ -139,7 +139,7 @@ function supportPage() {
         <blockquote>${html(ticket.question)}</blockquote>
         ${ticket.answer_de?`<p class="german" lang="de">${html(ticket.answer_de)}</p>`:""}
         <p class="help">${ticket.status==="resolved" ? "人工登记的回复，仅保存在工作区。" : html(ticket.explanation)}</p>
-        ${ticket.fact_ids.length?`<p class="sources">相关资料 ${ticket.fact_ids.map(id).join(" ")}</p>`:""}
+        ${ticket.fact_ids.length?`<p class="sources">${ticket.retrieval==="vector"?"语义匹配":"相关资料"} ${ticket.fact_ids.map(id).join(" ")}</p>`:""}
         ${ticket.status==="needs_human_review"?`<form data-submit="resolve" data-id="${ticket.ticket_id}">
           <label>人工核实后的德语答复<textarea name="answer_de" lang="de" rows="3" required
               minlength="2" maxlength="1500" placeholder="请输入已核实的答复"></textarea></label>
@@ -157,6 +157,7 @@ function supportPage() {
         <div class="chips">${Object.keys(questionPresets).map(name=>
           `<button type="button" data-preset="${name}">${name}</button>`).join("")}</div>
         <p class="help">根据容量和清洗资料拟答。其他问题自动进入人工核实列表。</p>
+        ${state.embedding?'<p class="help">已启用语义检索。补查时会将问题和必要的商品资料发送至 OpenAI。</p>':""}
       </div>
       <div class="actions">${action("查询并拟答","doc")}<span class="help">不会发送给顾客</span></div>
     </form>${result}

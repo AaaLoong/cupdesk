@@ -116,6 +116,7 @@ flowchart LR
 | --- | --- | --- |
 | `python -m cupdesk serve` | 默认本地模式 | 文案、答复、审核和周报保存在本机 |
 | `python -m cupdesk serve --router-model MODEL_ID` | 设置 `OPENAI_API_KEY`，选择支持结构化输出的模型 | 当前整条消息发送给 OpenAI 分类，不附带历史对话。分类失败时回退到本地规则 |
+| `python -m cupdesk serve --embedding-model MODEL_ID` | 设置 `OPENAI_API_KEY`，将 `MODEL_ID` 换成向量模型名 | 仅在客服需要语义补查时调用 OpenAI Embeddings，首次请求包含两条商品资料和当前问题 |
 | `python -m cupdesk serve --model MODEL_ID` | 在环境变量 `OPENAI_API_KEY` 中提供凭据，将 `MODEL_ID` 替换为支持结构化输出的模型 | 仅发送待校对原稿与清洗条件，可能产生模型调用费用 |
 | `python -m cupdesk serve --rabbitmq` | 在环境变量 `CUPDESK_AMQP_URL` 中提供连接地址 | 仅发送预算内方案的待审事件，送达后允许人工审核 |
 | `python -m cupdesk` | 单次批处理，可加 `--budget 45` | 读取合成输入并在终端打印结果，不修改网页工作区 |
@@ -130,6 +131,7 @@ flowchart TB
   API --> COPY("文案校对")
   API --> G("LangGraph · 客服")
   G --> MCP("MCP · 只读商品工具")
+  G -. 语义补查 .-> V("OpenAI Embeddings")
   API --> A("A2A · 方案任务")
   API --> MET("周度指标")
   COPY -. 可选 .-> O("OpenAI Responses")
@@ -185,9 +187,9 @@ flowchart TD
 
 | 节点 | 写入字段 | 职责 |
 | --- | --- | --- |
-| `match` | `matched`、`missing` | 识别中德文关键词，发现资料以外的问题时标记缺口 |
+| `match` | `matched`、`unsupported` | 识别中德文关键词，标记明确缺少资料的属性 |
 | `retrieve` | `facts` | 按商品编号调用只读工具，查询故障不当作业务上的无依据 |
-| `check` | `missing` | 等待两路结果，检查全部匹配项均有事实支持 |
+| `check` | `missing`、`retrieval`、`matched` | 汇合两路结果，必要时进行语义补查，并核对候选事实编号 |
 | `answer` 或 `handoff` | `status`、`answer_de`、`explanation` | 输出草稿或保留待核实问题，进入各自的处理状态 |
 
 汇合节点使用[多起点边](https://reference.langchain.com/python/langgraph/graph/state/StateGraph/add_edge)，避免仅凭先返回的结果选路。单轮事实集合会重新读取，前一个问题的清洗证据不会自动用于保温追问。
@@ -204,11 +206,21 @@ flowchart TD
 
 ## RAG 与 Milvus 证据检索
 
-**工作区检索路径**　当前商品只有两条已知事实。按 SKU 读取资料后，使用中德文词项匹配清洗方式和容量，核验通过后按部件组织答复。默认执行无需向量服务。对未覆盖的属性保留原问题，交由人工核实。
+**工作区检索路径**　客服页和运营助手共用[客服状态图](cupdesk/operations.py)。MCP 按 SKU 提供当前有效资料。直接命中容量或清洗规则时，系统从原始事实拟答。涉及保温时长等未核实属性时直接转人工。这两条路径不调用 Embeddings。
+
+### OpenAI Embeddings 与内存索引
+
+[向量检索模块](cupdesk/vectors.py)用于补充关键词未覆盖的问法，例如“这只杯子能盛下多少饮料？”。[配置样本](config/integrations.example.json)中的模型名与地址留空，凭据只记录环境变量名。仅设置密钥不会启用向量检索，需在启动时指定 `--embedding-model`。该选项与文案模型、路由模型相互独立。
+
+1. **生成向量**　使用官方 SDK 的 [Embeddings 接口](https://developers.openai.com/api/reference/resources/embeddings/methods/create)。首次补查批量提交容量资料、清洗资料和问题，按返回的 `index` 对齐向量。后续只提交问题。服务重启、SKU 或资料内容变化时重新建立索引。
+2. **余弦排序**　向量经 L2 归一化后计算点积。只有首位得分至少为 0.50 且领先第二位至少 0.05 时才引用该事实。这是保守的初始筛选规则，分数不代表答复正确率，实际阈值需按选定模型和标注问题校准。
+3. **核对与降级**　只允许引用本轮 MCP 返回的事实编号，答复内容来自商品资料。候选接近、得分过低或向量异常时保留人工核实入口。服务故障单独标为“语义检索暂不可用”。
+
+向量只驻留在进程内，不写入工作区文件。原问题和答复仍按会话及客服记录保存。启用补查后，相关文本会发送给 OpenAI，可能产生 API 费用。
 
 ### 多语言资料库的扩展方案
 
-当资料扩展到说明书、不同部件和多个生效版本时，可采用先检索、再生成的[两阶段 RAG](https://docs.langchain.com/oss/python/deepagents/retrieval)。下图说明引入 Milvus 后的候选检索路径。当前工作台不运行向量索引。
+两条商品事实可直接在内存中逐项比较，无需额外数据库。资料扩展到多份说明书、部件及生效版本时，可以按[两阶段 RAG](https://docs.langchain.com/oss/python/deepagents/retrieval)组织多路候选检索。下图为 Milvus 扩展方案，当前工作台没有连接 Milvus。
 
 ```mermaid
 flowchart LR
@@ -313,7 +325,7 @@ sequenceDiagram
 
 **契约限制**　当前 `Facts` 只表达容量和清洗规则，无法证明某个向量片段与查询结果属于同一版本。两者冲突时舍弃片段，以只读事实为准。若需要精确复现引用，需为将来的返回契约增加来源及版本，并与索引元数据对齐。
 
-**访问范围**　工具只读取当前商品的事实集合，不接受数据库查询语句，也没有写入操作。客服原话留在应用内。若扩展到多商户部署，需要在服务端按可信身份隔离商品目录，工具的只读标记本身不能承担授权职责。
+**访问范围**　工具只读取当前商品的事实集合，不接受数据库查询语句，也没有写入操作。MCP 工具只接收 SKU，不接收顾客原话。若另行启用模型路由或向量补查，对应的分类或检索请求会包含问题文本。
 
 ### 错误分流
 
@@ -532,7 +544,7 @@ python -m unittest discover -s tests -v
 
 [对话测试](tests/test_router.py)覆盖单任务和组合调度、跨轮补充、旧稿隔离、重复请求、工具失败及模型降级。[工作台测试](tests/test_workspace.py)覆盖素材版本、客服事实与交接、A2A 消息及任务查询、审批权限、失败重试、报表复算、并发写入和重启恢复。[批处理测试](tests/test_workflow.py)从输入独立复算结果，通过官方 OpenAI SDK 与模拟 HTTP 传输核对请求和错误处理。
 
-单独设置 `CUPDESK_TEST_AMQP_URL` 时，测试会连接指定的 RabbitMQ 并使用独占临时队列。未设置时跳过两项外部队列测试。基础测试不需要付费模型。
+[向量测试](tests/test_vectors.py)使用官方 SDK 和模拟 HTTP 传输，覆盖批量请求、索引对齐、缓存失效、候选冲突、服务故障及两处客服入口。单独设置 `CUPDESK_TEST_AMQP_URL` 时，测试会连接指定的 RabbitMQ 并使用独占临时队列，未设置时跳过相关测试。基础测试不需要付费模型。
 
 ## 仓库索引
 
@@ -541,7 +553,7 @@ python -m unittest discover -s tests -v
 | [chat.js](web/chat.js) · [router.py](cupdesk/router.py) · [intents.py](cupdesk/intents.py) | 对话入口、LangGraph 调度图、意图与参数识别 |
 | [web/](web/) | 工作台界面和共用样式。离线参考页包括[内容](web/content.html)、[客服](web/support.html)、[投放](web/ads.html)、[数分](web/analytics.html)，可单独打开查看固定输入输出 |
 | [server.py](cupdesk/server.py) · [workspace.py](cupdesk/workspace.py) | 本地 HTTP 接口、审核状态与原子存储 |
-| [operations.py](cupdesk/operations.py) · [knowledge.py](cupdesk/knowledge.py) | 商品文案、客服状态图和 MCP 工具 |
+| [operations.py](cupdesk/operations.py) · [knowledge.py](cupdesk/knowledge.py) · [vectors.py](cupdesk/vectors.py) | 商品文案、客服状态图、MCP 工具和向量检索 |
 | [planning.py](cupdesk/planning.py) · [rabbitmq.py](cupdesk/rabbitmq.py) | A2A 任务、预算判断、通知与重试 |
 | [workflow.py](cupdesk/workflow.py) · [agents.py](cupdesk/agents.py) | 批处理执行图和商品规则 |
 | [model.py](cupdesk/model.py) · [ports.pyi](contracts/ports.pyi) | OpenAI 适配器与静态类型契约 |

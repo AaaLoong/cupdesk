@@ -201,6 +201,7 @@ class Router:
             (row["answer_de"] + "\n" if draft else "") + row["explanation"],
             row["ticket_id"],
             facts=row["fact_ids"],
+            retrieval=row["retrieval"],
         )
 
     async def ads(self, state: Turn):

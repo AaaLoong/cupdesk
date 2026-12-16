@@ -149,7 +149,7 @@ def product_topic(text: str) -> bool:
     return bool(
         UNVERIFIED.search(value)
         or any(pattern.search(value) for pattern in TERMS.values())
-        or re.search(r"杯盖|杯身|清洁|多大|多长时间|装多少|多少毫升", value)
+        or re.search(r"杯盖|杯身|杯子|随行杯|becher|清洁|多大|多长时间|装多少|多少毫升", value)
     )
 
 

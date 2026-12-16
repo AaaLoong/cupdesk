@@ -33,13 +33,20 @@ class Review(Form):
 
 
 def create_app(
-    path: Path | None = None, *, port=8790, model=None, amqp_url=None, router_model=None
+    path: Path | None = None,
+    *,
+    port=8790,
+    model=None,
+    amqp_url=None,
+    router_model=None,
+    embedding_model: str = "",
 ):
-    if (model or router_model) and not os.getenv("OPENAI_API_KEY"):
+    embedding_model = embedding_model.strip()
+    if (model or router_model or embedding_model) and not os.getenv("OPENAI_API_KEY", "").strip():
         raise ValueError("启用模型需设置 OPENAI_API_KEY。")
     data = json.loads(SOURCE.read_text("utf-8"))
     workspace = Workspace(path or ROOT / ".cupdesk" / "workspace.json", data)
-    operations = Operations(workspace, model)
+    operations = Operations(workspace, model, embedding_model)
     planner = Planner(workspace, f"http://127.0.0.1:{port}", amqp_url)
     router = Router(operations, planner, router_model)
     app = FastAPI(title="Cupdesk", docs_url=None, redoc_url=None, openapi_url=None)
@@ -93,6 +100,7 @@ def create_app(
     async def threads():
         return {
             "router_model": bool(router_model),
+            "embedding": bool(operations.index),
             "model": bool(model),
             "threads": [
                 {
@@ -121,6 +129,7 @@ def create_app(
             "report": workspace.metrics(),
             "budget": workspace.defaults["ads"],
             "original": workspace.defaults["content"]["original_de"],
+            "embedding": bool(operations.index),
             "model": bool(model),
             "rabbitmq": bool(amqp_url),
         }

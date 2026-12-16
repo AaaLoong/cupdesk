@@ -39,7 +39,7 @@ export async function startChat({app, api, html, icon, stamp, message}) {
         </div>
         <div class="send-error" role="alert" hidden></div>
       </form>
-      ${config.router_model||config.model?`<p class="model-note">${config.router_model?"已启用模型分类，消息将发送至 OpenAI。":""}${config.model?"文案校对将使用 OpenAI。":""}</p>`:""}
+      ${config.router_model||config.model||config.embedding?`<p class="model-note">${config.router_model?"已启用模型分类，消息将发送至 OpenAI。":""}${config.model?"文案校对将使用 OpenAI。":""}${config.embedding?"语义补查时会将咨询问题和必要的商品资料发送至 OpenAI。":""}</p>`:""}
     </div>
     <section id="starters">
       <div class="section-head">
@@ -113,6 +113,7 @@ export async function startChat({app, api, html, icon, stamp, message}) {
       <p>${html(row.text)}</p>
       <footer>
         ${row.ref?`<code>${html(row.ref)}</code>`:""}
+        ${row.retrieval==="vector"?'<span class="help">语义匹配</span>':""}
         ${(row.facts||[]).map(f=>`<code>${html(f)}</code>`).join("")}
         <a href="${url}">${row.ref?"查看记录":"进入"+agents[row.agent]}${icon("arrow")}</a>
       </footer>

@@ -11,6 +11,13 @@
     "endpoint": "",
     "credential_env": "CUPDESK_MYSQL_KEY"
   },
+  "openai_embeddings": {
+    "purpose": "客服商品资料语义检索",
+    "enabled": false,
+    "endpoint": "",
+    "model": "",
+    "credential_env": "OPENAI_API_KEY"
+  },
   "milvus": {
     "purpose": "跨语种检索商品资料候选",
     "enabled": false,
