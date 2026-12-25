@@ -22,13 +22,20 @@ jobs:
           secret=$(openssl rand -hex 24)
           echo "::add-mask::$secret"
           docker run -d --name cupdesk-ci -e RABBITMQ_DEFAULT_USER=ci \
+            -e 'RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=+S 2:2' \
             -e RABBITMQ_DEFAULT_PASS="$secret" -p 127.0.0.1:5672:5672 rabbitmq:4-alpine
           trap 'docker rm -fv cupdesk-ci >/dev/null' EXIT
-          for attempt in {1..30}; do
-            if docker exec cupdesk-ci rabbitmq-diagnostics -q check_port_connectivity; then break; fi
-            sleep 2
+          # 首次启动时由 broker 自行初始化 Erlang cookie，避免过早启动第二个 Erlang VM。
+          for attempt in {1..60}; do
+            if [[ "$(docker inspect -f '{{.State.Running}}' cupdesk-ci)" != true ]]; then
+              docker logs --tail 40 cupdesk-ci
+              exit 1
+            fi
+            if docker logs cupdesk-ci 2>&1 | grep -i 'Server startup complete' >/dev/null; then break; fi
+            sleep 1
           done
           docker exec cupdesk-ci rabbitmq-diagnostics -q check_running
+          docker exec cupdesk-ci rabbitmq-diagnostics -q check_port_connectivity
           export CUPDESK_TEST_AMQP_URL="amqp://ci:$secret@127.0.0.1:5672/"
           python -m unittest discover -s tests -q
       - run: python -m pip install playwright==1.66.1
