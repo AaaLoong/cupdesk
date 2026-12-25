@@ -1,0 +1,36 @@
+name: Cupdesk checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - run: python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+      - run: python -m pip check
+      - name: Test with an isolated RabbitMQ
+        shell: bash
+        run: |
+          set -euo pipefail
+          secret=$(openssl rand -hex 24)
+          echo "::add-mask::$secret"
+          docker run -d --name cupdesk-ci -e RABBITMQ_DEFAULT_USER=ci \
+            -e RABBITMQ_DEFAULT_PASS="$secret" -p 127.0.0.1:5672:5672 rabbitmq:4-alpine
+          trap 'docker rm -fv cupdesk-ci >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec cupdesk-ci rabbitmq-diagnostics -q check_port_connectivity; then break; fi
+            sleep 2
+          done
+          docker exec cupdesk-ci rabbitmq-diagnostics -q check_running
+          export CUPDESK_TEST_AMQP_URL="amqp://ci:$secret@127.0.0.1:5672/"
+          python -m unittest discover -s tests -q
+      - run: python -m pip install playwright==1.66.1
+      - run: python -m playwright install --with-deps chromium
+      - run: PYTHONPATH=. python tests/browser_smoke.py

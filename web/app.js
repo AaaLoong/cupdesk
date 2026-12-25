@@ -26,6 +26,7 @@ let requestKey;
 let requestBody;
 let noticeTimer;
 let busy = false;
+let user, sku;
 
 const html = value => String(value ?? "").replace(/[&<>"']/g, char =>
   ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[char]);
@@ -47,13 +48,18 @@ function message(text, error=false) {
 
 async function api(path, body, key) {
   const headers = {"Content-Type":"application/json"};
+  if (sku) headers["X-Cupdesk-SKU"] = sku;
   if (key) headers["Idempotency-Key"] = key;
-  const options = body ? {method:"POST", headers, body:JSON.stringify(body)} : {};
+  const options = body ? {method:"POST", headers, body:JSON.stringify(body)} : {headers};
   let response;
   try {
     response = await fetch("/api/" + path, options);
   } catch {
-    throw Error("无法连接工作台。请确认本地服务正在运行，再重试。");
+    throw Error("无法连接工作台，请检查网络后重试。");
+  }
+  if (response.status === 401) {
+    location.replace("/login");
+    throw Error("会话已结束，请重新登录。");
   }
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Error(data.error || "操作未完成，请刷新工作区并重试。");
@@ -103,7 +109,7 @@ function contentPage() {
     <div class="copy">
       <h4 lang="de">${html(item.title_de)}</h4>
       <p lang="de">${html(item.description_de)}</p>
-      <p class="translation">450 mL 随行杯。杯身可机洗，杯盖须手洗。</p>
+          <p class="translation">${state.facts["FACT-VOL"].capacity_ml} mL ${html(state.product.name)}。杯身可机洗，杯盖须手洗。</p>
       <p class="tip">${icon("check")}${html(item.reason)}</p>
     </div>
     <div class="actions">
@@ -175,7 +181,7 @@ function planResult(plan) {
   let controls="";
   if (plan.status==="pending_review") {
     if (plan.delivery==="ready") {
-      controls=`<form data-submit="review" data-id="${plan.plan_id}">
+      controls=user.role==="operator" ? '<p class="help">等待审核员或管理员确认。</p>' : `<form data-submit="review" data-id="${plan.plan_id}">
         <label>审核意见<input type="text" maxlength="500" name="note" placeholder="驳回时需填写原因"></label>
         <div class="buttons">
         ${action("审核通过","check","primary",'name="decision" value="approved"')}
@@ -186,7 +192,7 @@ function planResult(plan) {
         <form data-submit="retry" data-id="${plan.plan_id}">${action("重试通知","arrow")}</form>`;
     }
   } else if (plan.status==="approved") {
-    controls=`<a class="primary" href="/api/plans/${plan.plan_id}/export" download>${icon("export")}导出已审核方案</a>`;
+    controls=`<a class="primary" href="/api/plans/${plan.plan_id}/export${sku?"?sku="+encodeURIComponent(sku):""}" download>${icon("export")}导出已审核方案</a>`;
   }
   return `<article class="card output" id="output">
     ${heading("方案详情","file",tag(plan.status))}
@@ -200,7 +206,7 @@ function planResult(plan) {
       <details class="trace"><summary>任务与通知 ${icon("down")}</summary>
         <p>方案判定已完成 · ${html(plan.task_id)}</p>
         <p>${plan.event ? `${html(plan.transport==="local"?"本地审核":"RabbitMQ")} · ${id(plan.event.event_id)}`:"超限方案无待审事件"}</p>
-        <p>审核只在本地生效，不触发渠道投递。</p>
+        <p>审核只在工作区生效，不触发渠道投递。</p>
       </details>
     </div></article>`;
 }
@@ -253,8 +259,8 @@ function analyticsPage() {
       "转化率下降抵消了新增点击，两周的归因订单数持平。" :
       `两周归因订单相差 ${Math.abs(m.order_change)} 笔，转化率相差 ${Math.abs(m.cvr_pp)} 个百分点。`);
   return `<section class="section-head">
-      <h2>周度对比</h2>${id("AD-DE-01")}
-      <span class="badge ${m.source==="example"?"pending":"good"}">${m.source==="example"?"示例数据":"已保存"}</span>
+      <h2>周度对比</h2>${id(state.product.sku)}
+      <span class="badge ${m.source==="workspace"?"good":"pending"}">${m.source==="example"?"示例数据":m.source==="empty"?"尚未录入":"已保存"}</span>
       <span class="meta">${icon("calendar")}${a.start} 至 ${b.end}</span>
     </section>
     <div class="metrics">
@@ -268,7 +274,7 @@ function analyticsPage() {
         <div class="fields">
           <label>前期起始日（周一）<input type="date" name="start" value="${a.start}" required></label>
           ${rows}
-          <p class="help">连续两个完整自然周，须结束 7 天归因观察窗。保存会更新本地报表。</p>
+          <p class="help">连续两个完整自然周，须结束 7 天归因观察窗。保存会更新该商品的报表。</p>
         </div>
         <div class="actions">${action("保存并复算","analytics")}</div>
       </form>
@@ -293,9 +299,14 @@ function render() {
   document.querySelector("#current").textContent=link.textContent;
   const screens={content:contentPage,support:supportPage,ads:adsPage,analytics:analyticsPage};
   app.innerHTML=`<header class="hero"><div class="product">${icon("package")}${html(state.product.sku)}
-    <span>${state.facts["FACT-VOL"].capacity_ml} mL 随行杯</span></div>
+    <span>${state.facts["FACT-VOL"].capacity_ml} mL ${html(state.product.name)}</span></div>
     <h1>${title}</h1><p>${lead}</p><div class="art" aria-hidden="true"></div>
     </header>${screens[page]()}`;
+  if (user.role==="reviewer") {
+    app.querySelectorAll('form:not([data-submit="review"])').forEach(form=>{
+      form.querySelectorAll("button,input,textarea,select").forEach(el=>el.disabled=true);
+    });
+  }
 }
 
 async function load() {
@@ -327,9 +338,9 @@ app.addEventListener("submit",async event=>{
   let body=data;
   let key;
   if (kind==="resolve") path="questions/"+form.dataset.id+"/resolve";
-  if (kind==="plans") {
-    body.daily_budget=Number(data.daily_budget);
-    const fingerprint=JSON.stringify(body);
+  if (["copies","questions","plans"].includes(kind)) {
+    if (kind==="plans") body.daily_budget=Number(data.daily_budget);
+    const fingerprint=kind+JSON.stringify(body);
     if (fingerprint!==requestBody) requestKey=crypto.randomUUID();
     requestBody=fingerprint;
     key=requestKey;
@@ -408,17 +419,31 @@ app.addEventListener("input",event=>{
   }
 });
 
+async function boot() {
+  user = await api("session");
+  if (!user.local) {
+    const {openTeam} = await import("./team.js");
+    sku = openTeam({user,api,html,icon,message});
+    if (user.role==="reviewer" && page==="chat") {
+      location.replace("/ads");
+      return;
+    }
+  }
+  if (page==="chat") {
+    document.querySelector('nav a[href="/chat"]').setAttribute("aria-current","page");
+    document.querySelector("#current").textContent="运营助手";
+    document.title="运营助手 · Cupdesk";
+    const {startChat} = await import("./chat.js");
+    await startChat({app,api,html,icon,stamp,message});
+  } else {
+    await load();
+  }
+}
+
 if (location.protocol==="file:") {
   app.innerHTML='<article class="card empty"><h1>打开 Cupdesk</h1><p>运行项目根目录的 start.cmd，启动本地工作区。</p><a class="primary" href="content.html">查看离线预览</a></article>';
-} else if (page==="chat") {
-  document.querySelector('nav a[href="/chat"]').setAttribute("aria-current","page");
-  document.querySelector("#current").textContent="运营助手";
-  document.title="运营助手 · Cupdesk";
-  import("./chat.js").then(({startChat})=>startChat({app,api,html,icon,stamp,message})).catch(()=>{
-    app.innerHTML='<section class="card empty"><h2>无法打开运营助手</h2><p>请检查工作台服务是否已启动。</p><a href="/chat" class="secondary">重新加载</a></section>';
-  });
 } else {
-  load().catch(error=>{
+  boot().catch(error=>{
     app.innerHTML=`<article class="card empty"><h2>工作区加载失败</h2><p>${html(error.message)}</p>
         <button class="secondary" data-reload="true" type="button">重新加载</button></article>`;
   });

@@ -40,28 +40,34 @@ def create_app(
     amqp_url=None,
     router_model=None,
     embedding_model: str = "",
+    public_origin: str | None = None,
+    catalog: dict | None = None,
 ):
     embedding_model = embedding_model.strip()
     if (model or router_model or embedding_model) and not os.getenv("OPENAI_API_KEY", "").strip():
         raise ValueError("启用模型需设置 OPENAI_API_KEY。")
-    data = json.loads(SOURCE.read_text("utf-8"))
+    data = catalog if catalog is not None else json.loads(SOURCE.read_text("utf-8"))
     workspace = Workspace(path or ROOT / ".cupdesk" / "workspace.json", data)
     operations = Operations(workspace, model, embedding_model)
     planner = Planner(workspace, f"http://127.0.0.1:{port}", amqp_url)
     router = Router(operations, planner, router_model)
     app = FastAPI(title="Cupdesk", docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
-    app.router.routes.extend(planner.routes())
+    app.state.workspace = workspace
+    app.state.executor = planner.executor
+    if not public_origin:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+        app.router.routes.extend(planner.routes())
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         origin = request.headers.get("origin")
-        if origin and origin != str(request.base_url).rstrip("/"):
+        if origin and origin != (public_origin or str(request.base_url).rstrip("/")):
             return JSONResponse({"error": "仅接受同源请求。"}, 403)
         if request.method == "POST":
             if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
                 return JSONResponse({"error": "请使用 JSON 请求。"}, 415)
-            if int(request.headers.get("content-length") or "0") > 65536:
+            size = request.headers.get("content-length") or "0"
+            if not size.isascii() or not size.isdecimal() or len(size) > 10 or int(size) > 65536:
                 return JSONResponse({"error": "请求内容过长。"}, 413)
         response = await call_next(request)
         response.headers.update(
@@ -99,6 +105,9 @@ def create_app(
     @app.get("/api/chat")
     async def threads():
         return {
+            "product": workspace.catalog["product"],
+            "capacity_ml": workspace.catalog["facts"]["FACT-VOL"]["capacity_ml"],
+            "daily_limit": workspace.defaults["ads"]["daily_limit"],
             "router_model": bool(router_model),
             "embedding": bool(operations.index),
             "model": bool(model),
@@ -121,10 +130,14 @@ def create_app(
     async def chat(body: ChatInput, idempotency_key: Annotated[UUID | None, Header()] = None):
         return await router.send(body, idempotency_key)
 
+    @app.get("/api/session")
+    async def local_session():
+        return {"local": True}
+
     @app.get("/api/state")
     async def state():
         return {
-            **{k: v for k, v in workspace.snapshot().items() if k != "conversations"},
+            **workspace.snapshot("copies", "tickets", "plans", "report"),
             **workspace.catalog,
             "report": workspace.metrics(),
             "budget": workspace.defaults["ads"],
@@ -135,12 +148,16 @@ def create_app(
         }
 
     @app.post("/api/copies")
-    async def revise(body: CopyRequest):
+    async def revise(body: CopyRequest, idempotency_key: Annotated[UUID | None, Header()] = None):
+        if idempotency_key:
+            return await operations.revise(body, request_id=f"direct:{idempotency_key}")
         return await operations.revise(body)
 
     @app.post("/api/questions")
-    async def ask(body: Question):
+    async def ask(body: Question, idempotency_key: Annotated[UUID | None, Header()] = None):
         try:
+            if idempotency_key:
+                return await operations.ask(body.question, request_id=f"direct:{idempotency_key}")
             return await operations.ask(body.question)
         except (RuntimeError, ExceptionGroup):
             return JSONResponse({"error": "资料查询失败，请稍后重试。"}, 503)
@@ -190,7 +207,8 @@ def create_app(
 
     @app.get("/{asset}")
     async def static(asset: str):
-        if asset not in {"styles.css", "app.css", "app.js", "chat.js", "chat.css"}:
+        if asset not in {"styles.css", "app.css", "app.js", "chat.js", "chat.css",
+                         "service.css", "team.js"}:
             return JSONResponse({"error": "未找到资源。"}, 404)
         return FileResponse(WEB / asset)
 

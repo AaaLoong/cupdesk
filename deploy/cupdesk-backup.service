@@ -1,0 +1,21 @@
+[Unit]
+Description=Cupdesk verified local SQLite backup
+After=cupdesk.service
+ConditionPathExists=/var/lib/cupdesk/control.sqlite3
+
+[Service]
+Type=oneshot
+User=cupdesk
+Group=cupdesk
+WorkingDirectory=/opt/cupdesk/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/cupdesk/venv/bin/python -m cupdesk.maintenance backup --data /var/lib/cupdesk --output /var/backups/cupdesk --keep 14
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateNetwork=yes
+ReadWritePaths=/var/lib/cupdesk /var/backups/cupdesk
+CapabilityBoundingSet=
+Nice=10

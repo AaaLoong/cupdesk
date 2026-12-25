@@ -1,0 +1,56 @@
+.signin {
+  margin: 0; min-height: 100svh; display: grid; place-items: center;
+  color:#20223c; font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;
+  background: radial-gradient(ellipse at 20% 5%, #e5e6ff 0%,transparent 42%),
+    radial-gradient(ellipse at 88% 92%,#e6f4f0,transparent 46%),#f5f6fb;
+}
+.signin main {
+  width:min(426px,92vw); padding:clamp(24px,6vw,44px); background:#fff;
+  box-sizing:border-box; border:1px solid #e2e5f1; border-radius:22px;
+  box-shadow:0 18px 68px #30345510;
+}
+.wordmark { display:flex;align-items:center;gap:8px;font-size:23px;font-weight:700;letter-spacing:-.7px; }
+.wordmark svg { width:33px; }
+.signin h1 { margin:32px 0 4px; font-size:25px; font-weight:650; }
+.signin p, .team p { color:#646982; margin:0; font-size:14px; }
+.signin form, .team form { display:grid; gap:16px; margin:25px 0 0; }
+.signin label, .team label { display:grid; gap:6px; font-size:14px; font-weight:600; }
+.signin input, .team input, .team select, .context select {
+  width:100%; min-width:0; font:inherit; font-weight:400; border:1px solid #d6d9e8;
+  padding:10px 12px; border-radius:9px; color:#1b2038; background:white; box-sizing:border-box;
+}
+.signin input:focus,.team input:focus { outline:3px solid #6354ee1a; border-color:#6354ee; }
+.signin button { background:#594ad7; border:0; border-radius:9px; color:#fff; cursor:pointer;
+  font:600 16px/1.6 inherit; font-family:inherit; font-size:16px; padding:13px; margin-top:6px; }
+.signin button:hover { background:#4636c6; }
+.signin footer { text-align:center; margin-top:22px; color:#727893; font-size:13px; }
+.signin [role=alert],.team .team-status { color:#a83642; background:#fff1f1; padding:9px 12px; border-radius:8px; }
+.context select { max-width:200px; padding:6px 8px; font-size:14px; }
+.profile, .team button { display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  border:none; cursor:pointer; color:#5142c4; background:none; font:inherit; }
+.profile { max-width:190px; overflow-wrap:anywhere; line-height:1.1; }
+.team { width:min(500px,94vw); max-height:88svh; padding:26px; color:#20223c; background:white;
+  border:1px solid #e2e5ef; border-radius:18px; box-shadow:0 28px 100px #171a3c24; }
+.team::backdrop { background:#171d414d; }
+.team-head, .team-actions, .team-tabs, .team-list > div { display:flex; align-items:center; gap:10px; }
+.team-head { justify-content:space-between; overflow-wrap:anywhere; }
+.team-head small { color:#666d8c; font-size:14px; }
+.team button.primary { border-radius:9px; background:#5848d8; color:white; padding:9px 18px; }
+.team button.primary:hover { background:#4734be; }
+.team-tabs { border-bottom:1px solid #e3e6ef; margin:16px 0; gap:16px; }
+.team-tabs button { font-size:14px; padding:9px 0; color:#575f7c; border-bottom:2px solid transparent; }
+.team-tabs button[aria-pressed=true] { color:#5444d0; border-bottom-color:currentColor; }
+.team label.verify { display:flex; align-items:center; }
+.team .verify input { width:18px; height:18px; accent-color:#5848d8; }
+.team-list { margin-top:14px; }
+.team-list > div { justify-content:space-between; border-top:1px solid #e7e9f0; padding:10px 0;
+  font-size:13px; color:#656984; overflow-wrap:anywhere; }
+.team-list strong { color:#20223c; }
+.team time { max-width:11em; }
+@media(max-width:740px){
+  .team { padding:18px; }
+  .team-tabs { gap:12px; }
+  .context select { max-width:42vw; }
+  .profile { max-width:35vw; font-size:14px; }
+  .profile .icon:first-child { display:none; }
+}

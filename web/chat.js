@@ -83,7 +83,7 @@ export async function startChat({app, api, html, icon, stamp, message}) {
     starters.hidden=Boolean(session);
     if (!session) {
       head.innerHTML=`<header class="hero welcome">
-        <div class="product">${icon("package")}CUP-450 <span>450 mL 随行杯</span></div>
+        <div class="product">${icon("package")}${html(config.product.sku)} <span>${config.capacity_ml} mL ${html(config.product.name)}</span></div>
         <h1>德国站运营助手</h1>
         <p>描述工作目标，助手将分配任务并汇总处理结果。</p>
         <div class="art" aria-hidden="true"></div>
@@ -96,7 +96,7 @@ export async function startChat({app, api, html, icon, stamp, message}) {
     } else {
       head.innerHTML=`<header class="thread-bar">
         <div class="thread-title"><span class="tile">${icon("spark")}</span>
-          <div><h1>${html(session.title)}</h1><p>CUP-450 · 德国市场</p></div>
+        <div><h1>${html(session.title)}</h1><p>${html(config.product.sku)} · 德国市场</p></div>
         </div>
         <button type="button" class="secondary" data-history>${icon("clock")}历史对话</button>
         <a class="primary" href="/chat?new=1">${icon("chat")}新对话</a>

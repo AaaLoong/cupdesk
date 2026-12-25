@@ -1,4 +1,4 @@
-"""单进程工作区。写入成功后才替换可见状态。"""
+"""SQLite 生产工作区与兼容单进程的 JSON 工作区。"""
 
 import json
 import os
@@ -12,9 +12,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-
-class Conflict(ValueError):
-    """记录已被其他操作处理。"""
+from .storage import Conflict, SQLiteStore, is_sqlite
 
 
 def stamp() -> str:
@@ -88,6 +86,9 @@ class Workspace:
         self.lock = RLock()
         self.catalog = {key: sample[key] for key in ("product", "facts")}
         self.defaults = {key: sample[key]["input"] for key in ("ads", "analytics", "content")}
+        self.store = SQLiteStore(path) if is_sqlite(path) else None
+        if self.store:
+            return
         if path.exists():
             self.data = json.loads(path.read_text("utf-8"))
             if self.data.get("version") != 1:
@@ -95,11 +96,27 @@ class Workspace:
         else:
             self.data = {"version": 1, "copies": [], "tickets": [], "plans": [], "report": None}
 
-    def snapshot(self) -> dict:
-        with self.lock:
-            return deepcopy(self.data)
+    def check(self):
+        if self.store:
+            self.store.check()
+        elif self.path.exists():
+            with self.path.open("rb") as stream:
+                stream.read(1)
 
-    def update(self, change):
+    def snapshot(self, *collections) -> dict:
+        def selected(state):
+            if not collections:
+                return state
+            return {k: v for k, v in state.items() if k == "version" or k in collections}
+
+        if self.store:
+            return selected(self.store.snapshot(dict.fromkeys(collections) if collections else None))
+        with self.lock:
+            return deepcopy(selected(self.data))
+
+    def update(self, change, *, only=None, requests=None):
+        if self.store:
+            return self.store.update(change, only=only, requests=requests)
         with self.lock:
             state = deepcopy(self.data)
             result = change(state)
@@ -130,12 +147,17 @@ class Workspace:
                 return row
         raise KeyError("记录不存在，请刷新后重试。")
 
-    def append(self, collection, row):
+    def append(self, collection, row, *, request=None, fields=()):
         def add(state):
+            if self.store and request and state[collection]:
+                old = state[collection][0]
+                if any(old[k] != row[k] for k in fields):
+                    raise Conflict("同一请求的内容已改变。")
+                return old
             state[collection].insert(0, row)
             return row
 
-        return self.update(add)
+        return self.update(add, only={}, requests={collection: request} if request else None)
 
     def resolve(self, ticket_id, reply):
         def save(state):
@@ -145,7 +167,7 @@ class Workspace:
             row.update(status="resolved", answer_de=reply, resolved_at=stamp())
             return row
 
-        return self.update(save)
+        return self.update(save, only={"tickets": ticket_id})
 
     def decide(self, plan_id, decision, note):
         def save(state):
@@ -155,17 +177,17 @@ class Workspace:
             row.update(status=decision, decision_note=note, decided_at=stamp())
             return row
 
-        return self.update(save)
+        return self.update(save, only={"plans": plan_id})
 
     def metrics(self):
-        report = self.snapshot()["report"]
+        report = self.snapshot("report")["report"]
         if report:
             return {**Report.model_validate(report).calculate(), "source": "workspace"}
         weeks = self.defaults["analytics"]["weeks"]
         inputs = [{k: w[k] for k in ("clicks", "attributed_orders")} for w in weeks]
         return {
             **Report(start=weeks[0]["start"], previous=inputs[0], current=inputs[1]).calculate(),
-            "source": "example",
+            "source": self.defaults["analytics"].get("source", "example"),
         }
 
     def save_report(self, report: Report):
@@ -173,4 +195,4 @@ class Workspace:
             state["report"] = report.model_dump(mode="json")
             return report.calculate()
 
-        return self.update(save)
+        return self.update(save, only={"report": None})

@@ -101,6 +101,11 @@ class Router:
         self.graph = graph.compile()
 
     async def route(self, state: Turn):
+        store = self.workspace.store
+        if store:
+            saved = store.chat_route(state["key"])
+            if saved:
+                return {"route": saved}
         predicted = []
         source = "local"
         if self.model:
@@ -110,7 +115,8 @@ class Router:
             except (OpenAIError, ValueError, TimeoutError):
                 source = "local_fallback"
         decision = interpret(state["message"], state["previous"], predicted)
-        return {"route": {**decision, "source": source}}
+        decision["source"] = source
+        return {"route": store.chat_route(state["key"], decision) if store else decision}
 
     def branch(self, name):
         handler = getattr(self, name)
@@ -141,7 +147,7 @@ class Router:
     async def content(self, state: Turn):
         text = state["message"]
         if state["route"]["read_copy"]:
-            rows = self.workspace.snapshot()["copies"]
+            rows = self.workspace.snapshot("copies")["copies"]
             if not rows:
                 return result(
                     "content", "info", "还没有已保存的候选稿", "发送“写一版德语商品文案”即可创建。"
@@ -175,7 +181,9 @@ class Router:
                 "当前商品支持校对杯身与杯盖的德语清洗说明，请提供相关原文。",
             )
         tone = "compact" if state["route"]["compact"] else "standard"
-        row = await self.ops.revise(CopyRequest(original_de=source, tone=tone))
+        row = await self.ops.revise(
+            CopyRequest(original_de=source, tone=tone), request_id=state["key"]
+        )
         return result(
             "content",
             "candidate",
@@ -192,7 +200,7 @@ class Router:
             r"(那|那么)?(杯盖|杯身|盖子)(呢|怎么处理)?[?？]?", q
         ):
             q = q.rstrip("?？") + "（清洗方式）"
-        row = await self.ops.ask(q)
+        row = await self.ops.ask(q, request_id=state["key"])
         draft = row["status"] == "draft"
         return result(
             "support",
@@ -206,7 +214,7 @@ class Router:
 
     async def ads(self, state: Turn):
         route = state["route"]
-        snapshot = self.workspace.snapshot()
+        snapshot = self.workspace.snapshot("copies" if route["create"] else "plans")
         limit = self.workspace.defaults["ads"]["daily_limit"]
         if not route["create"]:
             pending = sum(p["status"] == "pending_review" for p in snapshot["plans"])
@@ -290,6 +298,9 @@ class Router:
 
     async def analytics(self, state: Turn):
         report = self.workspace.metrics()
+        if report["source"] == "empty":
+            return result("analytics", "clarify", "等待录入周报",
+                          "此商品还没有报表。请先在数据分析页录入两周数据。")
         a, b = report["weeks"]
         status = "示例数据" if report["source"] == "example" else "已保存周报"
         change = report["cvr_pp"]
@@ -316,25 +327,33 @@ class Router:
         return result("analytics", "report", trend, "\n".join(lines))
 
     def threads(self):
-        return self.workspace.snapshot().get("conversations", [])
+        return self.workspace.snapshot("conversations").get("conversations", [])
+
+    def start_chat(self, body, token):
+        supplied_id = str(body.conversation_id) if body.conversation_id else None
+        if self.workspace.store:
+            return self.workspace.store.start_chat(token, supplied_id, body.message)
+        sessions = self.threads()
+        for session in sessions:
+            for old in session["turns"]:
+                if old["id"] == token:
+                    if body.message != old["message"] or (
+                        supplied_id and supplied_id != session["id"]
+                    ):
+                        raise Conflict("该请求编号已用于其他消息。")
+                    return session["id"], None, old
+        thread = next((s for s in sessions if s["id"] == supplied_id), None)
+        if supplied_id and thread is None:
+            raise KeyError("会话不存在")
+        prior = thread["turns"][-1]["context"] if thread else {}
+        return supplied_id or str(uuid4()), prior, None
 
     async def send(self, body: ChatInput, key: UUID | None):
         token = str(key or uuid4())
-        thread_id = str(body.conversation_id or uuid4())
         async with self.lock:
-            sessions = self.threads()
-            for session in sessions:
-                for old in session["turns"]:
-                    if old["id"] == token:
-                        if body.message != old["message"] or (
-                            body.conversation_id and thread_id != session["id"]
-                        ):
-                            raise Conflict("该请求编号已用于其他消息。")
-                        return {"conversation_id": session["id"], "turn": old}
-            thread = next((s for s in sessions if s["id"] == thread_id), None)
-            if body.conversation_id and thread is None:
-                raise KeyError("会话不存在")
-            prior = thread["turns"][-1]["context"] if thread else {}
+            thread_id, prior, old = self.start_chat(body, token)
+            if old:
+                return {"conversation_id": thread_id, "turn": old}
             with tracing_context(enabled=False):
                 output = await self.graph.ainvoke(
                     {"message": body.message, "previous": prior, "key": token}
@@ -360,9 +379,12 @@ class Router:
                         "turns": [],
                     }
                 else:
+                    for old in session["turns"]:
+                        if old["id"] == token:
+                            return {"conversation_id": thread_id, "turn": old}
                     rows.remove(session)
                 session["turns"].append(turn)
                 rows.insert(0, session)
                 return {"conversation_id": thread_id, "turn": turn}
 
-            return self.workspace.update(save)
+            return self.workspace.update(save, only={"conversations": thread_id})

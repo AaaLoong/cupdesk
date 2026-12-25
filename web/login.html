@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · Cupdesk</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/service.css">
+  <script src="/login.js" defer></script>
+</head>
+<body class="signin">
+  <main>
+    <div class="wordmark"><svg viewBox="0 0 36 36" aria-hidden="true"><path fill="#6255ed" d="M3 5h30l-3 9H6z"/><path fill="#4437c3" d="M6 14h24l-4 18H10z"/><path fill="#a6a2ff" d="M6 14h17Q18 26 9 26z"/></svg>Cupdesk</div>
+    <h1>登录运营工作台</h1>
+    <p>使用团队账号继续处理商品、咨询和投放审核。</p>
+    <form method="post" action="/api/login">
+      <label>账号<input name="username" autocomplete="username" maxlength="40" autocapitalize="none" required autofocus></label>
+      <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+      <p role="alert" hidden></p>
+      <button type="submit">登录</button>
+    </form>
+    <footer>德国市场 · de-DE</footer>
+  </main>
+</body>
+</html>

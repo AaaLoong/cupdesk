@@ -1,0 +1,39 @@
+[Unit]
+Description=Cupdesk operations workspace
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=90
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cupdesk
+Group=cupdesk
+WorkingDirectory=/opt/cupdesk/current
+EnvironmentFile=/etc/cupdesk/service.env
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/opt/cupdesk/venv/bin/python -m uvicorn cupdesk.service:from_env --factory --host 127.0.0.1 --port 8790 --workers 1 --no-proxy-headers --no-access-log --no-server-header --limit-concurrency 48 --timeout-keep-alive 10 --timeout-graceful-shutdown 35
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=45
+StateDirectory=cupdesk
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryHigh=300M
+MemoryMax=400M
+TasksMax=96
+
+[Install]
+WantedBy=multi-user.target

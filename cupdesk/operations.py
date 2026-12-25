@@ -13,7 +13,7 @@ from .agents import _care
 from .knowledge import fact_server, read_facts
 from .model import generate_copy
 from .vectors import FactIndex
-from .workspace import Form, new_id, stamp
+from .workspace import Conflict, Form, new_id, stamp
 
 
 class CopyRequest(Form):
@@ -137,16 +137,28 @@ class Operations:
             return {"missing": True, "retrieval": "unmatched"}
         return {"matched": [ref], "missing": False, "retrieval": "vector"}
 
-    async def ask(self, question: str):
+    async def ask(self, question: str, *, request_id=None):
+        if request_id and self.workspace.store:
+            old = self.workspace.store.by_request("tickets", request_id)
+            if old:
+                if old["question"] != question:
+                    raise Conflict("同一请求的问题已改变。")
+                return old
         with tracing_context(enabled=False):
             turn = await self.graph.ainvoke({"question": question})
         result = {
             k: turn[k] for k in ("question", "status", "answer_de", "explanation", "retrieval")
         }
         result.update(ticket_id=new_id("CS"), created_at=stamp(), fact_ids=turn["matched"])
-        return self.workspace.append("tickets", result)
+        return self.workspace.append("tickets", result, request=request_id, fields=("question",))
 
-    async def revise(self, request: CopyRequest):
+    async def revise(self, request: CopyRequest, *, request_id=None):
+        if request_id and self.workspace.store:
+            old = self.workspace.store.by_request("copies", request_id)
+            if old:
+                if any(old[k] != v for k, v in request.model_dump().items()):
+                    raise Conflict("同一请求的文案输入已改变。")
+                return old
         facts = self.workspace.catalog["facts"]
         care = _care(facts)
         original = request.original_de
@@ -174,4 +186,6 @@ class Operations:
             "reason": reason,
             "fact_ids": ["FACT-VOL", "FACT-CARE"],
         }
-        return self.workspace.append("copies", copy)
+        return self.workspace.append(
+            "copies", copy, request=request_id, fields=("original_de", "tone")
+        )

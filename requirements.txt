@@ -9,3 +9,4 @@ uvicorn==0.57.0
 mcp==1.30.0
 a2a-sdk[http-server]==1.4.1
 tzdata==2026.6
+argon2-cffi==25.1.0
