@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import './theme.css';
+@custom-variant dark (&:is(.dark *));
 
 @layer base {
   * {
@@ -1648,6 +1649,8 @@ blockquote {
 }
 .composer textarea {
   border: 0;
+  border-radius: 0;
+  background: transparent;
   box-shadow: none;
   padding: 2px 0;
   outline: none;
