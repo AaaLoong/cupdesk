@@ -2166,6 +2166,27 @@ blockquote {
   }
 }
 
+.demo-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--pale);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.demo-reset:hover { background: #d6eee5; }
+.demo-note { line-height: 1.8; }
+@media (max-width: 768px) {
+  .demo-reset { min-height: 44px; padding: 6px 9px; }
+}
+@media (max-width: 480px) {
+  .bar:has(.demo-reset) .crumb { display: none; }
+  .bar:has(.demo-reset) .bar-right .select select { max-width: 48vw; }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

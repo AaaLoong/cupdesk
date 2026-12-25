@@ -12,6 +12,7 @@ import {
   Settings,
   ChevronRight,
   RefreshCw,
+  RotateCcw,
   Menu,
   Sparkles,
   LogOut,
@@ -184,7 +185,7 @@ function Workspace() {
     updateSku,
     canEdit: user.role !== 'reviewer',
     canReview: user.role !== 'operator',
-    isAdmin: user.role === 'admin',
+    isAdmin: user.role === 'admin' || user.demo,
   }
 
   const count = {
@@ -212,6 +213,17 @@ function Workspace() {
     </a>
   )
 
+  async function resetDemo() {
+    if (!window.confirm('恢复初始示例数据？本浏览器内的演示操作将清空，不会影响其他访客。')) return
+    try {
+      await api('demo/reset', {})
+      sessionStorage.removeItem('cupdesk.sku')
+      location.replace('/')
+    } catch (e) {
+      notify(e.message, true)
+    }
+  }
+
   const rail = (
     <>
       <Logo />
@@ -230,33 +242,44 @@ function Workspace() {
         ))}
       </nav>
       <div className="rail-foot">
-        {linkTo('/settings', '团队设置', Settings)}
-        <div className="identity">
-          <div className="avatar" aria-hidden="true">
-            {user.username[0].toUpperCase()}
+        {user.demo ? (
+          <div className="identity demo-note">
+            <div className="identity-meta">
+              <span>独立演示数据</span>
+              <small>闲置 1 小时后自动重置</small>
+            </div>
           </div>
-          <div className="identity-meta">
-            <span>{user.username}</span>
-            <small>{roles[user.role]}</small>
-          </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="退出登录"
-            title="退出登录"
-            onClick={async () => {
-              try {
-                await api('logout', {})
-                sessionStorage.removeItem('cupdesk.sku')
-                location.replace('/login')
-              } catch (e) {
-                notify(e.message, true)
-              }
-            }}
-          >
-            <LogOut size={17} />
-          </button>
-        </div>
+        ) : (
+          <>
+            {linkTo('/settings', '团队设置', Settings)}
+            <div className="identity">
+              <div className="avatar" aria-hidden="true">
+                {user.username[0].toUpperCase()}
+              </div>
+              <div className="identity-meta">
+                <span>{user.username}</span>
+                <small>{roles[user.role]}</small>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="退出登录"
+                title="退出登录"
+                onClick={async () => {
+                  try {
+                    await api('logout', {})
+                    sessionStorage.removeItem('cupdesk.sku')
+                    location.replace('/login')
+                  } catch (e) {
+                    notify(e.message, true)
+                  }
+                }}
+              >
+                <LogOut size={17} />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </>
   )
@@ -276,7 +299,7 @@ function Workspace() {
       case '/chat':
         return <Assistant ctx={ctx} />
       case '/settings':
-        return <SettingsPage ctx={ctx} />
+        return user.demo ? <Overview ctx={ctx} /> : <SettingsPage ctx={ctx} />
       case '/analytics':
       case '/reports':
         return <Overview ctx={ctx} details />
@@ -342,15 +365,28 @@ function Workspace() {
             >
               <RefreshCw className={pending ? 'animate-spin' : ''} />
             </Button>
-            <button
-              type="button"
-              className="avatar"
-              aria-label="打开账号设置"
-              title={user.username + ' · 团队设置'}
-              onClick={() => go('/settings')}
-            >
-              {user.username[0].toUpperCase()}
-            </button>
+            {user.demo ? (
+              <button
+                className="demo-reset"
+                type="button"
+                aria-label="重置演示"
+                title="项目演示 · 点击恢复初始示例"
+                onClick={resetDemo}
+              >
+                <span>项目演示</span>
+                <RotateCcw size={15} aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="avatar"
+                aria-label="打开账号设置"
+                title={user.username + ' · 团队设置'}
+                onClick={() => go('/settings')}
+              >
+                {user.username[0].toUpperCase()}
+              </button>
+            )}
           </div>
         </header>
         <main id="main-content" className="body" tabIndex={-1}>

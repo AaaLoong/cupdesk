@@ -618,7 +618,7 @@ def install_orders(app, accounts, catalog):
 
     def write(request, body, action, *, review=False, preview=False):
         user = request.state.user
-        if user["role"] not in ("admin", "reviewer" if review else "operator"):
+        if user["role"] not in ("admin", "demo", "reviewer" if review else "operator"):
             return JSONResponse({"error": "当前角色没有此操作权限。"}, 403)
         actor = user["username"]
         key = request.headers.get("idempotency-key") if not preview else None

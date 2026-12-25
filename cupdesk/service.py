@@ -96,7 +96,7 @@ PAGES = {
 }
 
 
-def create_service(root: Path, origin: str, *, console: Path | None = None, **options):
+def create_service(root: Path, origin: str, *, console: Path | None = None, _demo=False, **options):
     url = urlsplit(origin)
     if (
         url.scheme != "https"
@@ -111,6 +111,8 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
     if options.get("amqp_url") and not review_queue():
         raise ValueError("生产消息发布必须指定 CUPDESK_REVIEW_QUEUE。")
     accounts = Accounts(root)
+    if _demo and accounts.users():
+        raise ValueError("禁止在含有团队账号的数据库上启动演示。")
     catalog = Catalog(root, accounts, origin, options)
 
     async def recover():
@@ -178,6 +180,11 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
     @app.middleware("http")
     async def access(request: Request, call_next):
         path = request.scope["path"]
+        if _demo:
+            if path.rstrip("/") in {"/login", "/settings"}:
+                return RedirectResponse("/", 303)
+            if path == "/login.js":
+                return fail("演示环境不开放账号管理。", 404)
         actor = "-"
         request.state.sku = "CUP-450"
         if path.startswith(("/a2a", "/.well-known/")):
@@ -201,7 +208,11 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
             "/login.js",
             "/service.css",
         }:
-            user = accounts.session(request.cookies.get(COOKIE))
+            user = (
+                {"username": "演示访客", "role": "demo", "demo": True}
+                if _demo
+                else accounts.session(request.cookies.get(COOKIE))
+            )
             if not user:
                 if path in PAGES:
                     return RedirectResponse("/login", 303)
@@ -212,7 +223,7 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
             if sku not in catalog.apps:
                 return fail("该 SKU 不存在，请重新选择商品。", 404)
             request.state.sku = sku
-            if not allowed(user["role"], request.method, path.rstrip("/")):
+            if not _demo and not allowed(user["role"], request.method, path.rstrip("/")):
                 accounts.record(
                     actor, request.method, "access-denied", "-", 403, request.state.request_id
                 )
@@ -230,7 +241,9 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
             )
         return response
 
-    app.add_middleware(Guard, origin=origin, authority=url.netloc)
+    # 演示模式在选择临时工作区之前统一校验来源、请求体和速率。
+    if not _demo:
+        app.add_middleware(Guard, origin=origin, authority=url.netloc)
 
     @app.get("/login")
     async def signin(request: Request):
@@ -255,7 +268,7 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
         try:
             for core in tuple(catalog.apps.values()):
                 core.state.workspace.check()
-            if accounts.ready():
+            if _demo or accounts.ready():
                 return {"status": "ready"}
         except (OSError, sqlite3.Error):
             LOG.exception("工作区不可用")
@@ -300,6 +313,8 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
 
     @app.post("/api/products", status_code=201)
     async def register(product: Product):
+        if _demo and len(catalog.apps) >= 3:
+            raise Conflict("每个演示工作区最多 3 个商品，请重置后继续体验。")
         catalog.add(product)
         app.state.merch.attach(product.sku)
         return product.model_dump(exclude={"confirm_care"})
@@ -347,6 +362,10 @@ def create_service(root: Path, origin: str, *, console: Path | None = None, **op
 
 def from_env():
     origin = os.environ.get("CUPDESK_ORIGIN", "").strip()
+    if os.getenv("CUPDESK_DEMO") == "1":
+        from .demo import create_demo
+
+        return create_demo(origin, Path(os.environ["CUPDESK_CONSOLE"]))
     data = os.environ.get("CUPDESK_DATA", "").strip()
     if not origin or not Path(data).is_absolute():
         raise ValueError("请设置 CUPDESK_ORIGIN 和绝对路径 CUPDESK_DATA。")

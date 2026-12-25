@@ -93,7 +93,7 @@ def exercise(url, password):
         browser.close()
 
 
-def main(scenario=exercise, console=None):
+def main(scenario=exercise, console=None, *, demo=False):
     with tempfile.TemporaryDirectory() as path, socket.socket() as sock:
         root = Path(path)
         sock.bind(("127.0.0.1", 0))
@@ -120,9 +120,15 @@ def main(scenario=exercise, console=None):
             capture_output=True,
         )
         password = secrets.token_urlsafe(24)
-        Accounts(root).add("testadmin", password, "admin")
+        if demo:
+            from cupdesk.demo import create_demo
+
+            app = create_demo(origin, console)
+        else:
+            Accounts(root).add("testadmin", password, "admin")
+            app = create_service(root, origin, console=console)
         config = uvicorn.Config(
-            create_service(root, origin, console=console),
+            app,
             ssl_keyfile=str(key),
             ssl_certfile=str(cert),
             log_level="warning",
@@ -141,9 +147,7 @@ def main(scenario=exercise, console=None):
         finally:
             server.should_exit = True
             thread.join(10)
-    print(
-        "PASS Chromium • login, chat, review, export, handoff, metrics, SKU, mobile, team and logout"
-    )
+    print("PASS Chromium • demo" if demo else "PASS Chromium • authenticated team workspace")
 
 
 if __name__ == "__main__":

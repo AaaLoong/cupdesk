@@ -145,7 +145,7 @@ function Publish({ ctx, plan }) {
     act(async () => {
       await api('campaigns', { ...body, plan_id: plan.plan_id, ends_on: body.ends_on || null })
       await refresh()
-      notify('已生成可分享的商品页')
+      notify(ctx.user.demo ? '已生成本浏览器内的演示商品页' : '已生成可分享的商品页')
     })
   }
   return (
@@ -172,7 +172,9 @@ function Publish({ ctx, plan }) {
         </Field>
       </div>
       <p className="explain">
-        生效后，持链接的顾客可查看德语成稿和售价并提交咨询。渠道投放和付费仍需在外部平台完成。
+        {ctx.user.demo
+          ? '仅在当前浏览器中预览商品页和体验顾客提问，不对外发布或扣费。'
+          : '生效后，持链接的顾客可查看德语成稿和售价并提交咨询。渠道投放和付费仍需在外部平台完成。'}
       </p>
       <Send busy={busy}>
         <Globe />
@@ -265,7 +267,7 @@ function Activity({ ctx, c }) {
                 查看商品页 <ExternalLink />
               </a>
             </Button>
-            <Clipboard label="复制推广链接" value={url} notify={notify} />
+            {!ctx.user.demo && <Clipboard label="复制推广链接" value={url} notify={notify} />}
           </>
         )}
         {canEdit && c.status !== 'ended' && (
@@ -551,12 +553,10 @@ export default function Marketing({ ctx }) {
     const effective = c?.status || p.status
     const statusOk = !filter || p.status === filter || effective === filter
     const q = query.trim().toLowerCase()
-    const queryOk =
-      !q || [p.plan_id, p.copy_id, c?.name || ''].join(' ').toLowerCase().includes(q)
+    const queryOk = !q || [p.plan_id, p.copy_id, c?.name || ''].join(' ').toLowerCase().includes(q)
     return statusOk && queryOk
   })
-  const plan =
-    rows.find((p) => p.plan_id === (params.get('plan') || params.get('record'))) || rows[0]
+  const plan = rows.find((p) => p.plan_id === (params.get('plan') || params.get('record'))) || rows[0]
 
   const pendingCount = state.plans.filter((p) => p.status === 'pending_review').length
   const liveCount = campaigns.filter((c) => c.status === 'active').length

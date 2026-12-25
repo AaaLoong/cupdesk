@@ -8,6 +8,8 @@
 
 [正式部署与恢复](deploy/README.md) · [生产入口](cupdesk/service.py) · [浏览器验收](tests/browser_smoke.py)
 
+**公开演示**　设置 `CUPDESK_DEMO=1` 后，访问首页直接进入经营总览。每个浏览器获得一份独立的临时数据，包含 60 笔模拟订单、待审批方案、顾客咨询和售后单。点击右上角“项目演示”可恢复初始示例。演示环境不读取团队数据库，不提供成员管理，不连接真实模型、广告账户或消息服务。
+
 [快速启动](#快速启动) · [统一对话](#统一对话) · [LangGraph Router](#langgraph-router) · [系统架构](#系统架构) · [接口与数据](#接口与数据) · [测试](#测试)
 
 [LangGraph](#langgraph-状态编排) · [检索与核验](#rag-与-milvus-证据检索) · [A2A](#a2a-任务交接) · [MCP](#mcp-只读工具) · [RabbitMQ](#mq-异步审核通知) · [OpenAI](#openai-结构化生成)

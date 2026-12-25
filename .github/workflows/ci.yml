@@ -49,3 +49,4 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: PYTHONPATH=. python tests/browser_smoke.py
       - run: PYTHONPATH=. python tests/business_browser.py
+      - run: PYTHONPATH=. python tests/demo_browser.py
