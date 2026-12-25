@@ -1,10 +1,11 @@
 import { useEffect, useState, useRef } from 'react'
-import { ArrowUpRight, LoaderCircle, Inbox, ChevronDown, Check } from 'lucide-react'
+import { ArrowUpRight, LoaderCircle, Inbox, ChevronDown, Check, RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Dialog,
   DialogContent,
@@ -19,6 +20,7 @@ export {
   Badge,
   Input,
   Textarea,
+  Skeleton,
   Table,
   TableHeader,
   TableBody,
@@ -26,24 +28,41 @@ export {
   TableRow,
   TableCell,
 }
+
 const formatter = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' })
-export const money = (n) => (n == null ? '—' : formatter.format(n / 100))
-export const euros = (n) => (n == null ? '' : (n / 100).toFixed(2))
-export const cents = (n) => Math.round(Number(n) * 100)
+export const money = (n) => (n == null || Number.isNaN(n) ? '—' : formatter.format(n / 100))
+export const euros = (n) => (n == null || Number.isNaN(n) ? '' : (n / 100).toFixed(2))
+export const cents = (n) => {
+  const num = Number(n)
+  return Number.isFinite(num) ? Math.round(num * 100) : 0
+}
 export const pct = (n) => (n == null ? '—' : n + '%')
 export const dateTime = (t) =>
   t
     ? new Date(t).toLocaleString('zh-CN', {
+        timeZone: 'Europe/Berlin',
+        hour12: false,
         month: '2-digit',
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
       })
     : '—'
+export const fullDateTime = (t) =>
+  t
+    ? new Date(t).toLocaleString('zh-CN', {
+        timeZone: 'Europe/Berlin',
+        hour12: false,
+        dateStyle: 'short',
+        timeStyle: 'short',
+      })
+    : '—'
 export const berlin = () =>
   new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }).format(new Date())
 export const dayAgo = (days, end = berlin()) =>
   new Date(Date.parse(end) - days * 86400000).toISOString().slice(0, 10)
+export const dayShift = (start, days) =>
+  new Date(Date.parse(start) + days * 86400000).toISOString().slice(0, 10)
 export const roles = { admin: '管理员', reviewer: '审核员', operator: '运营' }
 export const channels = {
   search: '搜索广告',
@@ -54,14 +73,14 @@ export const channels = {
   email: '邮件',
 }
 const labels = {
-  completed: '已处理',
+  completed: '已完成',
   scheduled: '未开始',
   ended: '已结束',
   active: '已发布',
   paused: '已暂停',
   paid: '待发货',
   pending: '待审核',
-  shipped: '已发货',
+  shipped: '运输中',
   partial: '部分发货',
   cancelled: '已取消',
   delivered: '已签收',
@@ -78,39 +97,66 @@ const labels = {
   skipped: '已跳过',
   info: '已查询',
   clarify: '待补充',
+  enabled: '正常',
+  disabled: '已停用',
 }
-export function Status({ value }) {
-  const type = ['approved', 'resolved', 'active', 'delivered', 'report'].includes(value)
-    ? 'green'
-    : ['blocked', 'rejected', 'error'].includes(value)
-      ? 'red'
-      : ['needs_human_review', 'pending_review', 'pending', 'paid', 'paused', 'clarify'].includes(value)
-        ? 'orange'
-        : 'slate'
+const returnLabels = {
+  pending: '待审核',
+  approved: '待处理',
+  rejected: '已驳回',
+  completed: '已完成',
+}
+
+export function Status({ value, context }) {
+  const isReturn = context === 'return'
+  const text = (isReturn && returnLabels[value]) || labels[value] || value
+  const type =
+    isReturn && value === 'approved'
+      ? 'blue'
+      : ['approved', 'resolved', 'active', 'delivered', 'completed', 'report', 'enabled'].includes(value)
+        ? 'green'
+        : ['shipped'].includes(value)
+          ? 'blue'
+          : ['blocked', 'rejected', 'error'].includes(value)
+            ? 'red'
+            : [
+                  'needs_human_review',
+                  'pending_review',
+                  'pending',
+                  'paid',
+                  'partial',
+                  'paused',
+                  'clarify',
+                ].includes(value)
+              ? 'amber'
+              : 'slate'
   return (
     <Badge variant="secondary" className={'status ' + type}>
-      <i />
-      {labels[value] || value}
+      <i aria-hidden="true" />
+      {text}
     </Badge>
   )
 }
+
 export function Field({ title, children, hint }) {
   return (
     <label className="field">
-      <span>{title}</span>
+      <span className="field-label">{title}</span>
       {children}
       {hint && <small>{hint}</small>}
     </label>
   )
 }
-export function Select({ children, ...p }) {
+
+export function Select({ children, className = '', ...p }) {
   return (
-    <span className="select">
+    <span className={'select ' + className}>
       <select {...p}>{children}</select>
-      <ChevronDown size={14} />
+      <ChevronDown size={14} aria-hidden="true" />
     </span>
   )
 }
+
 export function Panel({ title, action, children, sub, className = '' }) {
   return (
     <Card className={'panel ' + className}>
@@ -125,29 +171,67 @@ export function Panel({ title, action, children, sub, className = '' }) {
     </Card>
   )
 }
-export function Modal({ title, sub, close, children }) {
+
+export function Modal({ title, sub, close, wide = false, lockOutside = false, children }) {
   return (
     <Dialog open onOpenChange={(v) => !v && close()}>
-      <DialogContent className="modal">
-        <DialogHeader>
+      <DialogContent
+        className={'modal ' + (wide ? 'modal-wide' : '')}
+        onPointerDownOutside={lockOutside ? (e) => e.preventDefault() : undefined}
+      >
+        <DialogHeader className="modal-head">
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{sub}</DialogDescription>
+          <DialogDescription>{sub || ' '}</DialogDescription>
         </DialogHeader>
-        {children}
+        <div className="modal-body">{children}</div>
       </DialogContent>
     </Dialog>
   )
 }
+
+export function ConfirmModal({
+  title,
+  description,
+  confirmLabel = '确认',
+  cancelLabel = '取消',
+  danger = false,
+  busy = false,
+  onConfirm,
+  onClose,
+}) {
+  return (
+    <Modal title={title} sub={description} close={onClose}>
+      <div className="form-actions">
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
+          {cancelLabel}
+        </Button>
+        <Button
+          type="button"
+          variant={danger ? 'destructive' : 'default'}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {busy && <LoaderCircle className="animate-spin" />}
+          {confirmLabel}
+        </Button>
+      </div>
+    </Modal>
+  )
+}
+
 export function Empty({ title, sub, action, icon: Icon = Inbox }) {
   return (
     <div className="blank">
-      <Icon size={27} />
+      <span className="blank-icon" aria-hidden="true">
+        <Icon size={24} />
+      </span>
       <strong>{title}</strong>
       {sub && <p>{sub}</p>}
       {action}
     </div>
   )
 }
+
 export function Arrow({ children, onClick }) {
   return (
     <Button type="button" variant="link" size="sm" onClick={onClick}>
@@ -156,6 +240,7 @@ export function Arrow({ children, onClick }) {
     </Button>
   )
 }
+
 export function Send({ children, busy, ...props }) {
   return (
     <Button type="submit" disabled={busy} {...props}>
@@ -164,6 +249,7 @@ export function Send({ children, busy, ...props }) {
     </Button>
   )
 }
+
 export function useAct(notify) {
   const guard = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -182,9 +268,12 @@ export function useAct(notify) {
   }
   return [busy, act]
 }
+
 export function useLoad(fetcher, deps) {
   const [value, setValue] = useState(null),
-    [error, setError] = useState('')
+    [error, setError] = useState(''),
+    [tick, setTick] = useState(0)
+  const retry = () => setTick((n) => n + 1)
   useEffect(() => {
     let valid = true
     setError('')
@@ -199,18 +288,37 @@ export function useLoad(fetcher, deps) {
     return () => {
       valid = false
     }
-  }, deps)
-  return [value, error]
+  }, [...deps, tick])
+  return [value, error, retry]
 }
-export function Read({ data, error }) {
-  return error ? (
-    <p className="error">{error}</p>
-  ) : !data ? (
-    <p className="loading">
-      <LoaderCircle className="animate-spin" size={17} /> 正在读取记录…
-    </p>
-  ) : null
+
+export function Read({ data, error, onRetry, rows = 3 }) {
+  if (error) {
+    return (
+      <div className="error-box" role="alert">
+        <p>{error}</p>
+        {onRetry && (
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            <RefreshCw size={14} />
+            重试
+          </Button>
+        )}
+      </div>
+    )
+  }
+  if (!data) {
+    return (
+      <div className="skeleton-stack" role="status" aria-label="正在读取记录">
+        <span className="sr-only">正在读取记录…</span>
+        {Array.from({ length: rows }).map((_, i) => (
+          <Skeleton key={i} className={i === 0 ? 'h-12 w-full' : 'h-9 w-full'} />
+        ))}
+      </div>
+    )
+  }
+  return null
 }
+
 export function Clipboard({ value, label = '复制', notify }) {
   const [ok, set] = useState(false)
   return (
@@ -239,6 +347,7 @@ export function Clipboard({ value, label = '复制', notify }) {
     </Button>
   )
 }
+
 export async function call(path, body, key, sku) {
   const headers = {}
   if (sku) headers['X-Cupdesk-SKU'] = sku

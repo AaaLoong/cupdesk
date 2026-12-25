@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ExternalLink,
   Send as SendIcon,
@@ -10,6 +10,9 @@ import {
   Square,
   Globe,
   ChevronRight,
+  Plus,
+  Search,
+  X,
 } from 'lucide-react'
 import {
   Panel,
@@ -23,6 +26,7 @@ import {
   Status,
   Select,
   Clipboard,
+  ConfirmModal,
   Table,
   TableHead,
   TableHeader,
@@ -34,11 +38,12 @@ import {
   money,
   euros,
   cents,
+  pct,
   dateTime,
   useAct,
 } from './shared'
 
-function CreatePlan({ ctx }) {
+function CreatePlan({ ctx, onClose }) {
   const { state, params, notify, go, api, refresh, profile } = ctx
   const selected = state.copies.find((c) => c.copy_id === params.get('copy')) || state.copies[0]
   const [id, choose] = useState(selected?.copy_id),
@@ -46,18 +51,31 @@ function CreatePlan({ ctx }) {
   const source = state.copies.find((c) => c.copy_id === id) || selected
   const [budget, set] = useState(state.budget.daily_budget)
   const [requestKey, key] = useState(crypto.randomUUID())
+
   function submit(e) {
     e.preventDefault()
     act(async () => {
       const r = await api('plans', { copy_id: source.copy_id, daily_budget: Number(budget) }, requestKey)
       key(crypto.randomUUID())
       await refresh()
-      go('/ads?plan=' + r.plan_id)
+      onClose?.()
+      go('/ads?plan=' + r.plan_id, { keepScroll: true })
       notify(r.status === 'blocked' ? '方案已拦截，未进入审批' : '方案已进入审核')
     })
   }
+
   return (
-    <Panel title="新建推广方案" sub={'日预算上限 ' + money(profile.daily_limit * 100)}>
+    <Panel
+      title="新建推广方案"
+      sub={'日预算上限 ' + money(profile.daily_limit * 100)}
+      action={
+        onClose && (
+          <Button type="button" variant="ghost" size="icon" aria-label="收起新建表单" onClick={onClose}>
+            <X size={16} />
+          </Button>
+        )
+      }
+    >
       {!selected ? (
         <Empty
           title="先制作推广素材"
@@ -163,20 +181,30 @@ function Publish({ ctx, plan }) {
     </form>
   )
 }
+
 function Activity({ ctx, c }) {
   const { api, notify, refresh, canEdit } = ctx
   const [busy, act] = useAct(notify)
+  const [confirmEnd, setConfirmEnd] = useState(false)
   const [day, setDay] = useState(c.ends_on && c.ends_on < berlin() ? c.ends_on : berlin())
   const daily = c.daily.find((d) => d.day === day)
   const url = location.origin + '/offer/' + c.slug
   const path = 'campaigns/' + c.plan_id
+  const formRef = useRef(null)
+
+  const totalImpressions = c.daily.reduce((s, d) => s + d.impressions, 0)
+  const totalClicks = c.daily.reduce((s, d) => s + d.clicks, 0)
+  const totalSpend = c.daily.reduce((s, d) => s + d.spend_cents, 0)
+  const ctr = totalImpressions > 0 ? Number(((totalClicks / totalImpressions) * 100).toFixed(1)) : null
+
   const change = (state) =>
     act(async () => {
-      if (state === 'ended' && !window.confirm('确认结束活动？已结束的活动不能恢复。')) return
       await api(path + '/status', { state })
+      setConfirmEnd(false)
       await refresh()
       notify('活动状态已更新')
     })
+
   function save(e) {
     e.preventDefault()
     const data = Object.fromEntries(new FormData(e.currentTarget))
@@ -192,16 +220,43 @@ function Activity({ ctx, c }) {
       notify(r.reason || '已更新经营报表')
     })
   }
+
   return (
     <div className="form publish">
       <div className="row">
-        <h3>{c.name}</h3>
+        <div>
+          <h3>{c.name}</h3>
+          <small>
+            {channels[c.channel]} · {c.starts_on} 至 {c.ends_on || '长期'}
+          </small>
+        </div>
         <Status value={c.status} />
       </div>
-      <small>
-        {channels[c.channel]} · {c.starts_on} 至 {c.ends_on || '长期'} · {c.views} 次商品页读取
-      </small>
+
+      <div className="sub-kpis">
+        <div className="sub-kpi">
+          <span>商品页浏览</span>
+          <strong>{c.views}</strong>
+        </div>
+        <div className="sub-kpi">
+          <span>累计点击 / 展示</span>
+          <strong>
+            {totalClicks} / {totalImpressions}
+          </strong>
+        </div>
+        <div className="sub-kpi">
+          <span>累计点击率</span>
+          <strong>{pct(ctr)}</strong>
+        </div>
+        <div className="sub-kpi">
+          <span>累计消耗</span>
+          <strong>{money(totalSpend)}</strong>
+          <small>日上限 {money(c.budget_cents)}</small>
+        </div>
+      </div>
+
       {c.reason && <p className="warn">{c.reason} 外部广告请在渠道方核实。</p>}
+
       <div className="actions">
         {c.status === 'active' && (
           <>
@@ -226,17 +281,21 @@ function Activity({ ctx, c }) {
                 暂停
               </Button>
             )}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => change('ended')}>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmEnd(true)}>
               <Square />
               结束
             </Button>
           </>
         )}
       </div>
+
       {canEdit && c.starts_on <= berlin() && (
-        <form className="form" onSubmit={save}>
-          <h3>登记渠道实绩</h3>
-          <p className="hint">
+        <form className="form factbox" onSubmit={save} ref={formRef}>
+          <div className="row">
+            <h3>登记渠道实绩</h3>
+            <small>{daily ? '正在编辑 ' + day : '新增 ' + day + ' 数据'}</small>
+          </div>
+          <p className="explain">
             每天一行，重复保存会替换该日数字。今日超预算时自动暂停本站商品页，无法控制外部广告账户。
           </p>
           <Field title="数据日期">
@@ -274,26 +333,35 @@ function Activity({ ctx, c }) {
           </Send>
         </form>
       )}
+
       {!!c.daily.length && (
         <Table>
           <TableHeader>
             <TableRow>
-              {['日期', '展示', '点击', '消耗'].map((k) => (
-                <TableHead key={k}>{k}</TableHead>
-              ))}
+              <TableHead>日期</TableHead>
+              <TableHead className="num">展示</TableHead>
+              <TableHead className="num">点击</TableHead>
+              <TableHead className="num">消耗</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {c.daily.map((d) => (
-              <TableRow key={d.day}>
+              <TableRow key={d.day} className={d.day === day ? 'row-selected' : ''}>
                 <TableCell>
-                  <button className="ref" onClick={() => setDay(d.day)}>
+                  <button
+                    type="button"
+                    className="ref mono"
+                    onClick={() => {
+                      setDay(d.day)
+                      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                    }}
+                  >
                     {d.day}
                   </button>
                 </TableCell>
-                <TableCell>{d.impressions}</TableCell>
-                <TableCell>{d.clicks}</TableCell>
-                <TableCell className={d.spend_cents > c.budget_cents ? 'red-text' : ''}>
+                <TableCell className="num">{d.impressions}</TableCell>
+                <TableCell className="num">{d.clicks}</TableCell>
+                <TableCell className={'num ' + (d.spend_cents > c.budget_cents ? 'red-text' : '')}>
                   {money(d.spend_cents)}
                 </TableCell>
               </TableRow>
@@ -301,15 +369,21 @@ function Activity({ ctx, c }) {
           </TableBody>
         </Table>
       )}
-      <Button variant="outline" onClick={() => ctx.go('/analytics')}>
-        复盘来源与订单 <ArrowRight />
-      </Button>
+
+      <div className="actions">
+        <Button variant="outline" onClick={() => ctx.go('/analytics')}>
+          复盘来源与订单 <ArrowRight />
+        </Button>
+      </div>
+
       <details>
-        <summary>操作历史</summary>
+        <summary>操作历史（{c.history.length}）</summary>
         {c.history.map((r, i) => (
           <p className="kv" key={i}>
-            {dateTime(r.updated_at)} · {r.actor}
             <span>
+              {dateTime(r.updated_at)} · {r.actor}
+            </span>
+            <b>
               {
                 {
                   report: '登记消耗',
@@ -320,44 +394,63 @@ function Activity({ ctx, c }) {
                   budget_pause: '超限暂停',
                 }[r.action]
               }
-            </span>
+            </b>
           </p>
         ))}
       </details>
+
+      {confirmEnd && (
+        <ConfirmModal
+          danger
+          title="确认结束该推广活动？"
+          description={'活动「' + c.name + '」结束后公开商品页将不可访问且无法恢复。'}
+          confirmLabel="确认结束"
+          busy={busy}
+          onConfirm={() => change('ended')}
+          onClose={() => setConfirmEnd(false)}
+        />
+      )}
     </div>
   )
 }
+
 function Detail({ ctx, plan }) {
   const { state, api, notify, go, refresh, campaigns, canEdit, canReview, profile, sku } = ctx
   const [busy, act] = useAct(notify)
+  const [reviewError, setReviewError] = useState('')
+  const noteRef = useRef(null)
   const copy = state.copies.find((c) => c.copy_id === plan.copy_id)
   const c = campaigns.find((c) => c.plan_id === plan.plan_id)
+
   function review(e) {
     e.preventDefault()
     const decision = e.nativeEvent.submitter.value,
       note = e.currentTarget.elements.note.value.trim()
     if (decision === 'rejected' && !note) {
-      notify('驳回需要注明原因', true)
+      setReviewError('驳回需要注明原因，请先填写审核意见。')
+      noteRef.current?.focus()
       return
     }
+    setReviewError('')
     act(async () => {
       await api('plans/' + plan.plan_id + '/review', { decision, note })
       await refresh()
       notify('方案审核结果已保存')
     })
   }
+
   return (
     <Panel
       title={plan.plan_id}
       sub={dateTime(plan.created_at) + ' · ' + money(plan.daily_budget * 100) + '/日'}
-      action={<Status value={plan.status} />}
+      action={<Status value={c?.status || plan.status} />}
     >
-      <div className="copy-preview">
+      <div className="copy-preview" lang="de">
         <h3>{copy.title_de}</h3>
         <p>{copy.description_de}</p>
       </div>
       <div className="kv">
-        <button className="ref" onClick={() => go('/content?id=' + copy.copy_id)}>
+        <button type="button" className="ref mono" onClick={() => go('/content?id=' + copy.copy_id)}>
           {copy.copy_id}
         </button>
         <span>{copy.audience || plan.audience}</span>
@@ -367,23 +460,36 @@ function Detail({ ctx, plan }) {
       {plan.status === 'pending_review' &&
         (plan.delivery !== 'ready' ? (
           canEdit && (
-            <Button
-              disabled={busy}
-              onClick={() =>
-                act(async () => {
-                  await api('plans/' + plan.plan_id + '/retry', {})
-                  await refresh()
-                })
-              }
-            >
-              重试审核通知
-            </Button>
+            <div>
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  act(async () => {
+                    await api('plans/' + plan.plan_id + '/retry', {})
+                    await refresh()
+                  })
+                }
+              >
+                重试审核通知
+              </Button>
+            </div>
           )
         ) : canReview ? (
           <form className="form" onSubmit={review}>
             <Field title="审核意见">
-              <Textarea name="note" maxLength={500} placeholder="驳回时请说明原因" />
+              <Textarea
+                ref={noteRef}
+                name="note"
+                maxLength={500}
+                placeholder="驳回时请说明原因"
+                onChange={() => reviewError && setReviewError('')}
+              />
             </Field>
+            {reviewError && (
+              <p className="error" role="alert">
+                {reviewError}
+              </p>
+            )}
             <div className="actions">
               <Send busy={busy} value="approved">
                 审核通过
@@ -398,12 +504,14 @@ function Detail({ ctx, plan }) {
         ))}
       {plan.status === 'approved' && (
         <>
-          <Button asChild variant="outline">
-            <a download href={'/api/plans/' + plan.plan_id + '/export?sku=' + sku}>
-              <FileDown />
-              导出已审核方案
-            </a>
-          </Button>
+          <div>
+            <Button asChild variant="outline">
+              <a download href={'/api/plans/' + plan.plan_id + '/export?sku=' + sku}>
+                <FileDown />
+                导出已审核方案
+              </a>
+            </Button>
+          </div>
           {c ? (
             <Activity c={c} ctx={ctx} />
           ) : (
@@ -419,67 +527,178 @@ function Detail({ ctx, plan }) {
     </Panel>
   )
 }
+
 export default function Marketing({ ctx }) {
   const { state, params, go, campaigns } = ctx
-  const [filter, set] = useState('')
-  const rows = state.plans.filter((p) => !filter || p.status === filter)
-  const plan = rows.find((p) => p.plan_id === (params.get('plan') || params.get('record'))) || rows[0]
+  const copyParam = params.get('copy')
+  const [filter, setFilter] = useState(params.get('filter') || '')
+  const [query, setQuery] = useState('')
+  const [showCreate, setShowCreate] = useState(() => Boolean(copyParam) || !state.plans.length)
+  const detailRef = useRef(null)
+
+  useEffect(() => {
+    if (copyParam) setShowCreate(true)
+  }, [copyParam])
+
+  useEffect(() => {
+    const f = params.get('filter') || ''
+    if (f) setFilter(f)
+  }, [params.get('filter')])
+
+  const campaignMap = new Map(campaigns.map((c) => [c.plan_id, c]))
+  const rows = state.plans.filter((p) => {
+    const c = campaignMap.get(p.plan_id)
+    const effective = c?.status || p.status
+    const statusOk = !filter || p.status === filter || effective === filter
+    const q = query.trim().toLowerCase()
+    const queryOk =
+      !q || [p.plan_id, p.copy_id, c?.name || ''].join(' ').toLowerCase().includes(q)
+    return statusOk && queryOk
+  })
+  const plan =
+    rows.find((p) => p.plan_id === (params.get('plan') || params.get('record'))) || rows[0]
+
+  const pendingCount = state.plans.filter((p) => p.status === 'pending_review').length
+  const liveCount = campaigns.filter((c) => c.status === 'active').length
+  const totalSpend = campaigns.reduce(
+    (sum, c) => sum + c.daily.reduce((s, d) => s + d.spend_cents, 0),
+    0,
+  )
+
+  function selectPlan(planId) {
+    go('/ads?plan=' + planId, { keepScroll: true })
+    if (window.innerWidth <= 860) {
+      requestAnimationFrame(() =>
+        detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+      )
+    }
+  }
+
   return (
-    <div className="work-grid">
-      <div className="stack">
-        {ctx.canEdit && <CreatePlan ctx={ctx} key={params.get('copy')} />}
-        <Panel
-          title="方案记录"
-          sub={rows.length + ' 条'}
-          action={
-            <Select aria-label="筛选方案" value={filter} onChange={(e) => set(e.target.value)}>
-              <option value="">全部状态</option>
-              <option value="pending_review">待审批</option>
-              <option value="approved">已通过</option>
-              <option value="rejected">已驳回</option>
-              <option value="blocked">超预算</option>
-            </Select>
-          }
-        >
-          <div className="list">
-            {!rows.length ? (
-              <Empty title="暂无匹配方案" />
-            ) : (
-              rows.map((p) => {
-                const c = campaigns.find((c) => c.plan_id === p.plan_id)
-                return (
-                  <button
-                    className={'list-row ' + (p === plan ? 'picked' : '')}
-                    key={p.plan_id}
-                    onClick={() => go('/ads?plan=' + p.plan_id)}
-                  >
-                    <span>
-                      <b>{c?.name || p.plan_id}</b>
-                      <small>
-                        {c ? p.plan_id : p.copy_id} · €{p.daily_budget} / 日
-                      </small>
-                    </span>
-                    <Status value={c?.status || p.status} />
-                    <ChevronRight size={14} />
-                  </button>
-                )
-              })
-            )}
-          </div>
-        </Panel>
+    <div className="stack">
+      <div className="sub-kpis">
+        <div className="sub-kpi">
+          <span>全部方案</span>
+          <strong>{state.plans.length}</strong>
+        </div>
+        <div className="sub-kpi">
+          <span>待审批</span>
+          <strong>{pendingCount}</strong>
+        </div>
+        <div className="sub-kpi">
+          <span>投放中商品页</span>
+          <strong>{liveCount}</strong>
+        </div>
+        <div className="sub-kpi">
+          <span>已登记总消耗</span>
+          <strong>{money(totalSpend)}</strong>
+        </div>
       </div>
-      {plan ? (
-        <Detail ctx={ctx} plan={plan} key={plan.plan_id} />
-      ) : (
-        <Card className="panel">
-          <Empty
-            icon={MegaphoneAlt}
-            title="审核与投放记录"
-            sub="先创建方案，审核通过后可以发布独立推广页，并登记渠道数据。"
-          />
-        </Card>
-      )}
+
+      <div className="work-grid">
+        <div className="stack">
+          {ctx.canEdit && showCreate && (
+            <CreatePlan
+              ctx={ctx}
+              key={copyParam || 'create'}
+              onClose={state.plans.length ? () => setShowCreate(false) : undefined}
+            />
+          )}
+          <Panel
+            title="方案记录"
+            sub={rows.length + ' / ' + state.plans.length + ' 条'}
+            action={
+              ctx.canEdit && !showCreate ? (
+                <Button size="sm" onClick={() => setShowCreate(true)}>
+                  <Plus />
+                  新建方案
+                </Button>
+              ) : null
+            }
+          >
+            <div className="toolbar">
+              <div className="search-box">
+                <Search size={15} aria-hidden="true" />
+                <Input
+                  type="search"
+                  aria-label="搜索推广方案"
+                  placeholder="搜索方案号、活动名或素材号"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+              <Select aria-label="筛选方案" value={filter} onChange={(e) => setFilter(e.target.value)}>
+                <option value="">全部状态</option>
+                <option value="pending_review">待审批</option>
+                <option value="approved">已通过</option>
+                <option value="active">已发布</option>
+                <option value="paused">已暂停</option>
+                <option value="ended">已结束</option>
+                <option value="rejected">已驳回</option>
+                <option value="blocked">超预算</option>
+              </Select>
+            </div>
+            <div className="list">
+              {!rows.length ? (
+                <Empty
+                  title="暂无匹配方案"
+                  action={
+                    (filter || query) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setFilter('')
+                          setQuery('')
+                        }}
+                      >
+                        重置筛选
+                      </Button>
+                    )
+                  }
+                />
+              ) : (
+                rows.map((p) => {
+                  const c = campaignMap.get(p.plan_id)
+                  const activeRow = p === plan
+                  return (
+                    <button
+                      type="button"
+                      aria-current={activeRow ? 'true' : undefined}
+                      className={'list-row ' + (activeRow ? 'picked' : '')}
+                      key={p.plan_id}
+                      onClick={() => selectPlan(p.plan_id)}
+                    >
+                      <span>
+                        <b>{c?.name || p.plan_id}</b>
+                        <small>
+                          <span className="mono">{c ? p.plan_id : p.copy_id}</span> ·{' '}
+                          {money(p.daily_budget * 100)} / 日
+                        </small>
+                      </span>
+                      <Status value={c?.status || p.status} />
+                      <ChevronRight size={14} aria-hidden="true" />
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          </Panel>
+        </div>
+        <div ref={detailRef}>
+          {plan ? (
+            <Detail ctx={ctx} plan={plan} key={plan.plan_id} />
+          ) : (
+            <Card className="panel">
+              <Empty
+                icon={Globe}
+                title="审核与投放记录"
+                sub="先创建方案，审核通过后可以发布独立推广页，并登记渠道数据。"
+              />
+            </Card>
+          )}
+        </div>
+      </div>
     </div>
   )
 }
-const MegaphoneAlt = Globe

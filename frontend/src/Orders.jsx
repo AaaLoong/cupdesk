@@ -17,17 +17,23 @@ import {
   Trash2,
   Truck,
 } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+  Button,
+  Card,
+  Empty,
+  Field,
+  Input,
+  Modal,
+  Read,
+  Select,
+  Status,
+  Textarea,
+  berlin,
+  cents,
+  euros,
+  fullDateTime,
+  money,
+} from './shared'
 import './Orders.css'
 
 const states = {
@@ -61,19 +67,7 @@ const code = {
   maxLength: 64,
   title: '1 至 64 位，字母或数字开头，可含点、短横线和下划线',
 }
-const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'EUR' })
-const money = (cents) => currency.format(cents / 100)
-const price = (cents) => (cents == null ? '' : (cents / 100).toFixed(2))
-const cents = (text) => Math.round(Number(text) * 100)
-const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Berlin' }).format(new Date())
-const shortTime = (text) =>
-  new Date(text).toLocaleString('zh-CN', {
-    timeZone: 'Europe/Berlin',
-    hour12: false,
-    dateStyle: 'short',
-    timeStyle: 'short',
-  })
-const dateProps = () => ({ type: 'date', defaultValue: today(), max: today(), required: true })
+const dateProps = () => ({ type: 'date', defaultValue: berlin(), max: berlin(), required: true })
 const amountProps = {
   type: 'number',
   min: '0.01',
@@ -83,55 +77,24 @@ const amountProps = {
 }
 const PAGE_SIZE = 20
 
-function Field({ label, children }) {
-  return (
-    <label className="od-field">
-      <span>{label}</span>
-      {children}
-    </label>
-  )
-}
 function Options({ values, ...props }) {
   return (
-    <select {...props}>
+    <Select {...props}>
       {Object.entries(values).map(([value, text]) => (
         <option value={value} key={value}>
           {text}
         </option>
       ))}
-    </select>
+    </Select>
   )
 }
-function Status({ value }) {
-  return <span className={'od-pill od-' + value}>{states[value] || phases[value]}</span>
-}
+
 function Problem({ text }) {
   return text ? (
-    <p role="alert" className="od-error">
+    <p role="alert" className="error">
       {text}
     </p>
   ) : null
-}
-function Popup({ title, hint, close, children }) {
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) close()
-      }}
-    >
-      <DialogContent
-        className="od-ui od-popup sm:max-w-2xl"
-        onPointerDownOutside={(event) => event.preventDefault()}
-      >
-        <DialogHeader className="pr-6 text-left">
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{hint}</DialogDescription>
-        </DialogHeader>
-        {children}
-      </DialogContent>
-    </Dialog>
-  )
 }
 
 // 请求参数变化时废弃旧结果，防止切换商品后把上一笔订单用于当前操作。
@@ -159,25 +122,17 @@ function useLoad(ctx, path) {
   return { ...(state.key === key ? state : {}), retry: () => setRetry((r) => r + 1) }
 }
 
-function Loading({ result }) {
-  if (result.error)
-    return (
-      <div className="od-actions">
-        <Problem text={result.error} />
-        <Button variant="outline" onClick={result.retry}>
-          重试
-        </Button>
-      </div>
-    )
-  return (
-    <p className="od-muted py-5" role="status">
-      正在读取记录…
-    </p>
-  )
-}
-
 // 同一表单在网络响应丢失后重试时沿用编号，修改表单后才换新编号。
-function Submit({ ctx, submit, build, done, children, disabled = false, danger = false }) {
+function Submit({
+  ctx,
+  submit,
+  build,
+  done,
+  close,
+  children,
+  disabled = false,
+  danger = false,
+}) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const attempt = useRef({})
@@ -210,7 +165,12 @@ function Submit({ ctx, submit, build, done, children, disabled = false, danger =
         {children}
       </fieldset>
       <Problem text={error} />
-      <div className="flex justify-end">
+      <div className="form-actions">
+        {close && (
+          <Button type="button" variant="outline" disabled={busy} onClick={close}>
+            取消
+          </Button>
+        )}
         <Button type="submit" variant={danger ? 'destructive' : 'default'} disabled={disabled || busy}>
           {busy ? '正在提交…' : submit}
         </Button>
@@ -227,14 +187,19 @@ function Register({ ctx, close }) {
     id,
     sku: item,
     quantity: 1,
-    unit: price(products.find((p) => p.sku === item)?.price_cents),
+    unit: euros(products.find((p) => p.sku === item)?.price_cents),
     plan_id: id === 0 ? ctx.params.get('plan') || '' : '',
   })
   const [lines, setLines] = useState(() => [makeLine(0, sku)])
   const [status, setStatus] = useState('paid')
   const change = (id, values) =>
     setLines((all) => all.map((line) => (line.id === id ? { ...line, ...values } : line)))
-  const total = lines.reduce((sum, line) => sum + cents(line.unit) * Number(line.quantity), 0)
+  const lineSubtotal = (line) => {
+    const qty = Number(line.quantity)
+    const unit = cents(line.unit)
+    return Number.isFinite(qty) && qty > 0 ? unit * qty : 0
+  }
+  const total = lines.reduce((sum, line) => sum + lineSubtotal(line), 0)
   function build(fields) {
     const items = lines.map((line) => ({
       sku: line.sku,
@@ -248,30 +213,39 @@ function Register({ ctx, close }) {
     ]
   }
   return (
-    <Popup title="录入订单" hint="登记已支付订单，日期按柏林时间填写。金额使用欧元。" close={close}>
+    <Modal
+      wide
+      lockOutside
+      title="录入订单"
+      sub="登记已支付订单，日期按柏林时间填写，金额使用欧元。"
+      close={close}
+    >
       <Submit
         ctx={ctx}
         build={build}
         submit="保存订单"
+        close={close}
         done={(row) => {
           notify('订单已保存')
-          go('/orders?id=' + row.order_id)
+          go('/orders?id=' + row.order_id, { scrollTop: true })
         }}
       >
         {ctx.params.get('ticket') && (
-          <p className="od-muted">关联咨询 {ctx.params.get('ticket')} · 请核对外部实付金额和来源</p>
+          <p className="hint">
+            关联咨询 <span className="mono">{ctx.params.get('ticket')}</span> · 请核对外部实付金额和来源
+          </p>
         )}
         <div className="od-pair">
-          <Field label="订单号">
+          <Field title="订单号">
             <Input name="order_id" required {...code} placeholder="例如 DE-1001" />
           </Field>
-          <Field label="顾客编号（选填）">
+          <Field title="顾客编号（选填）">
             <Input name="customer_ref" maxLength={100} placeholder="店铺内的顾客标识" />
           </Field>
-          <Field label="支付日期">
+          <Field title="支付日期">
             <Input name="paid_at" {...dateProps()} />
           </Field>
-          <Field label="履约状态">
+          <Field title="履约状态">
             <Options
               values={{ paid: '已支付，待发货', shipped: '已发货', delivered: '已签收' }}
               value={status}
@@ -281,13 +255,13 @@ function Register({ ctx, close }) {
           {status !== 'paid' && (
             <>
               <ShippingFields />
-              <Field label="发货日期">
+              <Field title="发货日期">
                 <Input name="shipped_at" {...dateProps()} />
               </Field>
             </>
           )}
           {status === 'delivered' && (
-            <Field label="签收日期">
+            <Field title="签收日期">
               <Input name="delivered_at" {...dateProps()} />
             </Field>
           )}
@@ -309,7 +283,7 @@ function Register({ ctx, close }) {
           <div className="od-line" key={line.id}>
             <div className="od-between">
               <strong>商品 {index + 1}</strong>
-              <span className="ml-auto">{money(cents(line.unit) * line.quantity)}</span>
+              <span className="ml-auto font-semibold">{money(lineSubtotal(line))}</span>
               {lines.length > 1 && (
                 <Button
                   type="button"
@@ -323,20 +297,27 @@ function Register({ ctx, close }) {
               )}
             </div>
             <div className="od-pair">
-              <Field label="商品">
-                <select
+              <Field title="商品">
+                <Select
                   value={line.sku}
-                  onChange={(e) => change(line.id, makeLine(line.id, e.target.value))}
+                  onChange={(e) => {
+                    const nextSku = e.target.value
+                    change(line.id, {
+                      sku: nextSku,
+                      unit: euros(products.find((p) => p.sku === nextSku)?.price_cents),
+                      plan_id: nextSku === line.sku ? line.plan_id : '',
+                    })
+                  }}
                 >
                   {products.map((p) => (
                     <option value={p.sku} key={p.sku}>
                       {p.sku} · {p.name}
                     </option>
                   ))}
-                </select>
+                </Select>
               </Field>
               <div className="grid grid-cols-2 gap-2">
-                <Field label="件数">
+                <Field title="件数">
                   <Input
                     type="number"
                     min="1"
@@ -346,7 +327,7 @@ function Register({ ctx, close }) {
                     onChange={(e) => change(line.id, { quantity: e.target.value })}
                   />
                 </Field>
-                <Field label="实付单价 (€)">
+                <Field title="实付单价 (€)">
                   <Input
                     {...amountProps}
                     max="1000000"
@@ -356,7 +337,7 @@ function Register({ ctx, close }) {
                 </Field>
               </div>
             </div>
-            <Field label="归因方案（选填）">
+            <Field title="归因方案（选填）">
               <Input
                 {...code}
                 list={line.sku === sku ? 'od-campaigns' : undefined}
@@ -370,17 +351,17 @@ function Register({ ctx, close }) {
         <datalist id="od-campaigns">
           {campaigns.data?.items.map((item) => (
             <option key={item.plan_id} value={item.plan_id}>
-              {item.name} · {item.starts_on} 至 {item.ends_on}
+              {item.name} · {item.starts_on} 至 {item.ends_on || '长期'}
             </option>
           ))}
         </datalist>
-        {campaigns.error && <p className="od-muted">推广列表暂不可用，可手动输入方案编号。</p>}
-        <div className="od-between">
-          <span>订单实付</span>
-          <strong className="text-xl">{money(total)}</strong>
+        {campaigns.error && <p className="muted">推广列表暂不可用，可手动输入方案编号。</p>}
+        <div className="od-between od-total">
+          <span>订单实付合计</span>
+          <strong>{money(total)}</strong>
         </div>
       </Submit>
-    </Popup>
+    </Modal>
   )
 }
 
@@ -421,14 +402,17 @@ function ImportOrders({ ctx, close }) {
     }
   }
   return (
-    <Popup
+    <Modal
+      wide
+      lockOutside
       title="导入 CSV"
-      hint="每行一种商品，同一订单号将合并。金额用整数欧分，日期用 YYYY-MM-DD。每批最多 500 行，提交内容不超过 64 KB。"
+      sub="每行一种商品，同一订单号将合并。金额用整数欧分，日期用 YYYY-MM-DD。每批最多 500 行，提交内容不超过 64 KB。"
       close={close}
     >
       <Submit
         ctx={ctx}
         submit="确认导入"
+        close={close}
         disabled={busy || !preview?.valid || !preview.created}
         build={() => ['orders/import', { csv: text }]}
         done={(result) => {
@@ -452,7 +436,7 @@ function ImportOrders({ ctx, close }) {
           accept=".csv,text/csv"
           onChange={(e) => choose(e.target.files?.[0])}
         />
-        <Field label="CSV 内容">
+        <Field title="CSV 内容">
           <Textarea
             disabled={busy}
             className="font-mono text-xs"
@@ -462,9 +446,11 @@ function ImportOrders({ ctx, close }) {
             onChange={(e) => replace(e.target.value)}
           />
         </Field>
-        <Button type="button" variant="outline" disabled={busy || !text.trim()} onClick={check}>
-          {busy ? '正在读取…' : '预览导入'}
-        </Button>
+        <div>
+          <Button type="button" variant="outline" disabled={busy || !text.trim()} onClick={check}>
+            {busy ? '正在校验…' : '预览导入'}
+          </Button>
+        </div>
         <Problem text={error} />
         {preview && (
           <div className="od-line">
@@ -480,7 +466,8 @@ function ImportOrders({ ctx, close }) {
               {preview.orders.map((o) => (
                 <div className="od-between py-1" key={o.order_id}>
                   <span>
-                    {o.order_id} · {o.duplicate ? '已存在' : states[o.status]}
+                    <span className="mono">{o.order_id}</span> ·{' '}
+                    {o.duplicate ? '已存在' : states[o.status]}
                   </span>
                   <span>{money(o.gross_cents)}</span>
                 </div>
@@ -489,17 +476,17 @@ function ImportOrders({ ctx, close }) {
           </div>
         )}
       </Submit>
-    </Popup>
+    </Modal>
   )
 }
 
 function ShippingFields() {
   return (
     <>
-      <Field label="承运商">
+      <Field title="承运商">
         <Input required name="carrier" maxLength={60} placeholder="例如 DHL" />
       </Field>
-      <Field label="运单号">
+      <Field title="运单号">
         <Input required name="tracking_no" {...code} />
       </Field>
     </>
@@ -509,31 +496,73 @@ function ShippingFields() {
 function List({ ctx, returns }) {
   const { sku, canEdit, go, params } = ctx
   const section = returns ? 'returns' : 'orders'
-  const [scope, setScope] = useState(sku)
-  const [status, setStatus] = useState('')
-  const [search, setSearch] = useState('')
-  const [query, setQuery] = useState('')
-  const [offset, setOffset] = useState(0)
+  const statusMap = returns ? phases : states
+  const initialScope = params.has('scope') ? params.get('scope') || '' : sku
+  const initialStatus = params.get('status') || ''
+  const initialQ = params.get('q') || ''
+  const initialOffset = Math.max(0, Number(params.get('offset') || 0) || 0)
+
+  const [scope, setScope] = useState(initialScope)
+  const [status, setStatus] = useState(initialStatus)
+  const [search, setSearch] = useState(initialQ)
+  const [query, setQuery] = useState(initialQ)
+  const [offset, setOffset] = useState(initialOffset)
   const [csv, setCsv] = useState(false)
+
+  // 同步外部跳转带入的筛选参数（例如从首页今日待办进入）
+  useEffect(() => {
+    const urlStatus = params.get('status') || ''
+    if (urlStatus !== status) {
+      setStatus(urlStatus)
+      setOffset(0)
+    }
+  }, [params.get('status')])
+
   useEffect(() => {
     const timer = setTimeout(() => {
-      setOffset(0)
-      setQuery(search.trim())
+      const next = search.trim()
+      if (next !== query) {
+        setOffset(0)
+        setQuery(next)
+      }
     }, 250)
     return () => clearTimeout(timer)
-  }, [search])
+  }, [search, query])
+
+  // 将当前列表筛选状态保存至 sessionStorage，便于从详情返回时恢复上下文
+  useEffect(() => {
+    const qs = new URLSearchParams()
+    if (query) qs.set('q', query)
+    if (status) qs.set('status', status)
+    if (scope !== sku) qs.set('scope', scope)
+    if (offset) qs.set('offset', String(offset))
+    sessionStorage.setItem('cupdesk.list.' + section, qs.toString())
+  }, [section, query, status, scope, sku, offset])
+
   const filters = new URLSearchParams({ q: query, status, limit: PAGE_SIZE, offset })
   if (scope) filters.set('sku', scope)
   const result = useLoad(ctx, section + '?' + filters)
   const data = result.data
-  function create() {
-    go('/' + section + '?create=1')
+
+  const pageTotal = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1
+  const pageCurrent = Math.floor(offset / PAGE_SIZE) + 1
+  const rangeStart = data?.total ? offset + 1 : 0
+  const rangeEnd = data?.total ? Math.min(offset + data.items.length, data.total) : 0
+
+  function resetFilters() {
+    setSearch('')
+    setQuery('')
+    setStatus('')
+    setScope(sku)
+    setOffset(0)
+    go('/' + section, { replace: true, keepScroll: true })
   }
+
   return (
     <>
       <div className="od-toolbar">
-        <div className="od-search">
-          <Search size={16} />
+        <div className="search-box od-search">
+          <Search size={16} aria-hidden="true" />
           <Input
             type="search"
             aria-label={returns ? '搜索售后' : '搜索订单'}
@@ -553,7 +582,7 @@ function List({ ctx, returns }) {
         />
         <Options
           aria-label="状态筛选"
-          values={{ '': '全部状态', ...(returns ? phases : states) }}
+          values={{ '': '全部状态', ...statusMap }}
           value={status}
           onChange={(e) => {
             setStatus(e.target.value)
@@ -580,113 +609,163 @@ function List({ ctx, returns }) {
             </Button>
           )}
           {canEdit && (
-            <Button onClick={create}>
+            <Button onClick={() => go('/' + section + '?create=1')}>
               <Plus />
               {returns ? '发起售后' : '录入订单'}
             </Button>
           )}
         </div>
       </div>
+
+      <div className="filter-pills" role="group" aria-label="快捷状态筛选">
+        <button
+          type="button"
+          className="filter-pill"
+          aria-pressed={status === ''}
+          onClick={() => {
+            setStatus('')
+            setOffset(0)
+          }}
+        >
+          全部
+        </button>
+        {Object.entries(statusMap).map(([key, label]) => (
+          <button
+            type="button"
+            key={key}
+            className="filter-pill"
+            aria-pressed={status === key}
+            onClick={() => {
+              setStatus(key)
+              setOffset(0)
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <Card className="od-list">
         <div className="od-between od-list-heading">
           <h3>
             {returns ? '售后申请' : '订单明细'}
             {data && <span className="od-count">{data.total}</span>}
           </h3>
-          <span className="od-muted">{scope || '全店'} · EUR</span>
+          <span className="muted mono">{scope || '全店'} · EUR</span>
         </div>
         {!data ? (
           <div className="p-5">
-            <Loading result={result} />
+            <Read error={result.error} onRetry={result.retry} rows={4} />
           </div>
         ) : !data.items.length ? (
-          <div className="od-empty">
-            {returns ? <RotateCcw /> : <Package />}
-            <strong>
-              {search || status ? '没有匹配的记录' : returns ? '暂无售后申请' : '暂无订单'}
-            </strong>
-            <p>
-              {search || status
-                ? '可调整关键词或筛选条件。'
-                : returns
-                  ? '商品签收后，可从订单详情发起退换货。'
-                  : '录入已支付订单或导入 CSV 后，在此跟进履约进度。'}
-            </p>
-            {returns && (
-              <Button variant="outline" onClick={() => go('/orders')}>
-                查看订单
-                <ArrowRight />
-              </Button>
-            )}
+          <div className="od-empty-wrap">
+            <Empty
+              icon={returns ? RotateCcw : Package}
+              title={search || status ? '没有匹配的记录' : returns ? '暂无售后申请' : '暂无订单'}
+              sub={
+                search || status
+                  ? '当前筛选条件下没有记录，可清除筛选或更换关键词。'
+                  : returns
+                    ? '商品签收后，可从订单详情发起退换货。'
+                    : '录入已支付订单或导入 CSV 后，在此跟进履约进度。'
+              }
+              action={
+                search || status ? (
+                  <Button variant="outline" onClick={resetFilters}>
+                    重置筛选
+                  </Button>
+                ) : returns ? (
+                  <Button variant="outline" onClick={() => go('/orders')}>
+                    查看订单
+                    <ArrowRight />
+                  </Button>
+                ) : null
+              }
+            />
           </div>
         ) : (
-          <>
-            <div className="od-row od-labels" aria-hidden="true">
+          <div role="table" aria-label={returns ? '售后申请列表' : '订单列表'}>
+            <div className="od-row od-labels" role="row">
               {(returns
                 ? ['售后号 / 订单号', '类型 / 原因', '申请时间', '状态', '金额']
                 : ['订单号 / 顾客', '商品', '支付日期', '履约状态', '实付金额']
               ).map((label) => (
-                <span key={label}>{label}</span>
+                <span key={label} role="columnheader">
+                  {label}
+                </span>
               ))}
+              <span role="columnheader" className="sr-only">
+                进入详情
+              </span>
             </div>
-            {data.items.map((row) => {
-              const id = returns ? row.return_id : row.order_id
-              const lines = row.lines
-              return (
-                <button
-                  className="od-row od-record"
-                  key={id}
-                  onClick={() => go('/' + section + '?id=' + id)}
-                >
-                  <span className="od-id">
-                    <strong>{id}</strong>
-                    <small>{returns ? row.order_id : row.customer_ref || '—'}</small>
-                  </span>
-                  <span className="od-product">
-                    {returns ? (
-                      <>
-                        {row.kind === 'refund' ? '退货退款' : '换货'} · {reasons[row.reason]}
-                        <small>
-                          {row.sku} × {row.quantity}
-                        </small>
-                      </>
-                    ) : (
-                      <>
-                        {lines[0].sku}
-                        {lines.length > 1 ? ' 等 ' + lines.length + ' 行' : ''}
-                        <small>
-                          共 {lines.reduce((n, l) => n + l.quantity, 0)} 件
-                          {row.returns.length ? ' · 有售后' : ''}
-                        </small>
-                      </>
-                    )}
-                  </span>
-                  <span className="od-when">{returns ? shortTime(row.created_at) : row.paid_at}</span>
-                  <span className="od-stage">
-                    <Status value={row.status} />
-                  </span>
-                  <span className="od-value">
-                    {returns && row.kind === 'exchange'
-                      ? '—'
-                      : money(returns ? row.refund_cents : row.gross_cents)}
-                    {!returns && row.refund_cents > 0 && <small>已退 {money(row.refund_cents)}</small>}
-                  </span>
-                  <ChevronRight className="od-open" size={16} />
-                </button>
-              )
-            })}
-          </>
+            <div role="rowgroup">
+              {data.items.map((row) => {
+                const id = returns ? row.return_id : row.order_id
+                const lines = row.lines
+                return (
+                  <button
+                    type="button"
+                    role="row"
+                    className="od-row od-record"
+                    key={id}
+                    onClick={() => go('/' + section + '?id=' + id, { scrollTop: true })}
+                  >
+                    <span className="od-id" role="cell">
+                      <strong className="mono">{id}</strong>
+                      <small className={returns ? 'mono' : ''}>
+                        {returns ? row.order_id : row.customer_ref || '—'}
+                      </small>
+                    </span>
+                    <span className="od-product" role="cell">
+                      {returns ? (
+                        <>
+                          {row.kind === 'refund' ? '退货退款' : '换货'} · {reasons[row.reason]}
+                          <small className="mono">
+                            {row.sku} × {row.quantity}
+                          </small>
+                        </>
+                      ) : (
+                        <>
+                          <span className="mono">{lines[0].sku}</span>
+                          {lines.length > 1 ? ' 等 ' + lines.length + ' 行' : ''}
+                          <small>
+                            共 {lines.reduce((n, l) => n + l.quantity, 0)} 件
+                            {row.returns.length ? ' · 有售后' : ''}
+                          </small>
+                        </>
+                      )}
+                    </span>
+                    <span className="od-when" role="cell">
+                      {returns ? fullDateTime(row.created_at) : row.paid_at}
+                    </span>
+                    <span className="od-stage" role="cell">
+                      <Status value={row.status} context={returns ? 'return' : undefined} />
+                    </span>
+                    <span className="od-value" role="cell">
+                      {returns && row.kind === 'exchange'
+                        ? '—'
+                        : money(returns ? row.refund_cents : row.gross_cents)}
+                      {!returns && row.refund_cents > 0 && <small>已退 {money(row.refund_cents)}</small>}
+                    </span>
+                    <ChevronRight className="od-open" size={16} aria-hidden="true" />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
         )}
         {data && (offset > 0 || data.total > PAGE_SIZE) && (
           <div className="od-between od-pages">
-            <span>第 {offset / PAGE_SIZE + 1} 页</span>
+            <span>
+              第 {pageCurrent} / {pageTotal} 页 · 显示 {rangeStart}–{rangeEnd} / 共 {data.total} 条
+            </span>
             <div className="od-actions">
               <Button
                 aria-label="上一页"
                 variant="outline"
                 size="icon"
                 disabled={!offset}
-                onClick={() => setOffset(offset - PAGE_SIZE)}
+                onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
               >
                 <ChevronLeft />
               </Button>
@@ -704,7 +783,7 @@ function List({ ctx, returns }) {
         )}
       </Card>
       {canEdit && !returns && params.get('create') === '1' && (
-        <Register ctx={ctx} close={() => go('/orders')} />
+        <Register ctx={ctx} close={() => go('/orders', { keepScroll: true })} />
       )}
       {canEdit && csv && <ImportOrders ctx={ctx} close={() => setCsv(false)} />}
     </>
@@ -715,7 +794,7 @@ function HistoryPanel({ events }) {
   return (
     <Card className="od-panel">
       <h3>
-        <History size={17} />
+        <History size={17} aria-hidden="true" />
         操作记录
       </h3>
       <ol className="od-history">
@@ -724,7 +803,7 @@ function HistoryPanel({ events }) {
             <div className="od-between">
               <strong>{actions[event.action] || event.action}</strong>
               <small>
-                {event.actor} · {shortTime(event.at)}
+                {event.actor} · {fullDateTime(event.at)}
               </small>
             </div>
             <p>{event.note}</p>
@@ -753,14 +832,17 @@ function Fulfillment({ ctx, order, dialog, close }) {
   }
   const last = parcel?.tracking.at(-1)?.date
   return (
-    <Popup
+    <Modal
+      wide
+      lockOutside
       close={close}
       title={names[kind]}
-      hint={parcel ? parcel.carrier + ' · ' + parcel.tracking_no : order.order_id}
+      sub={parcel ? parcel.carrier + ' · ' + parcel.tracking_no : order.order_id}
     >
       <Submit
         ctx={ctx}
         build={build}
+        close={close}
         done={() => {
           ctx.notify('已保存履约记录')
           close()
@@ -773,16 +855,18 @@ function Fulfillment({ ctx, order, dialog, close }) {
             <div className="od-pair">
               <ShippingFields />
             </div>
-            <Field label="发货日期">
+            <Field title="发货日期">
               <Input {...dateProps()} min={order.paid_at} name="shipped_at" />
             </Field>
             <div className="od-line">
               <strong>本包裹件数</strong>
-              <p className="od-muted">不随此包裹发出的商品请填 0。</p>
+              <p className="muted">不随此包裹发出的商品请填 0。</p>
               {open.map((item) => (
                 <label className="od-between" key={item.line_id}>
                   <span>
-                    #{item.line_id} · {item.sku}
+                    <span className="mono">
+                      #{item.line_id} · {item.sku}
+                    </span>
                     <small>待发 {item.quantity - item.shipped_qty} 件</small>
                   </span>
                   <Input
@@ -800,27 +884,27 @@ function Fulfillment({ ctx, order, dialog, close }) {
           </>
         )}
         {kind === 'deliver' && (
-          <Field label="签收日期">
+          <Field title="签收日期">
             <Input {...dateProps()} name="delivered_at" min={last} />
           </Field>
         )}
         {kind === 'track' && (
-          <Field label="物流日期">
+          <Field title="物流日期">
             <Input {...dateProps()} name="date" min={last} />
           </Field>
         )}
         {kind === 'cancel' && (
-          <p className="od-error">
+          <p className="error" role="alert">
             取消后订单将停止履约并退出销售统计。请先在原支付渠道处理款项，这里不会发起退款。
           </p>
         )}
         {(kind === 'track' || kind === 'cancel') && (
-          <Field label={kind === 'track' ? '轨迹说明' : '取消原因'}>
+          <Field title={kind === 'track' ? '轨迹说明' : '取消原因'}>
             <Textarea required name="note" maxLength={500} />
           </Field>
         )}
       </Submit>
-    </Popup>
+    </Modal>
   )
 }
 
@@ -831,9 +915,13 @@ function OrderDetail({ ctx, row }) {
     <>
       <div className="od-between">
         <div className="od-actions">
-          <h2>{row.order_id}</h2>
+          <h2 className="mono">{row.order_id}</h2>
           {row.source_ticket_id && (
-            <button className="ref" onClick={() => go('/support?id=' + row.source_ticket_id)}>
+            <button
+              type="button"
+              className="ref mono"
+              onClick={() => go('/support?id=' + row.source_ticket_id)}
+            >
               查看 {row.source_ticket_id}
             </button>
           )}
@@ -866,7 +954,7 @@ function OrderDetail({ ctx, row }) {
           <Card className="od-panel">
             <div className="od-between">
               <h3>
-                <Package size={17} />
+                <Package size={17} aria-hidden="true" />
                 商品明细
               </h3>
               <small>
@@ -876,22 +964,35 @@ function OrderDetail({ ctx, row }) {
             {row.lines.map((line) => (
               <div key={line.line_id} className="od-divider">
                 <div className="od-between">
-                  <strong>
+                  <strong className="mono">
                     #{line.line_id} · {line.sku}
                   </strong>
-                  <span>
-                    {money(line.unit_cents)} × {line.quantity}　<b>{money(line.gross_cents)}</b>
+                  <span className="od-amount-pair">
+                    <span className="muted">
+                      {money(line.unit_cents)} × {line.quantity}
+                    </span>
+                    <b>{money(line.gross_cents)}</b>
                   </span>
                 </div>
-                <p className="od-muted">
-                  {ctx.products.find((p) => p.sku === line.sku)?.name}
-                  {line.plan_id ? ' · ' + line.plan_id : ''}
-                </p>
-                <div className="od-actions text-xs">
+                <div className="od-actions">
+                  <span className="muted">
+                    {ctx.products.find((p) => p.sku === line.sku)?.name || line.sku}
+                  </span>
+                  {line.plan_id && (
+                    <button
+                      type="button"
+                      className="ref mono text-xs"
+                      onClick={() => go('/ads?plan=' + line.plan_id)}
+                    >
+                      来源 {line.plan_id}
+                    </button>
+                  )}
+                </div>
+                <div className="od-meta-chips">
                   <span>已发 {line.shipped_qty}</span>
                   <span>签收 {line.delivered_qty}</span>
                   <span>可售后 {line.available_qty}</span>
-                  {line.refund_cents > 0 && <span>已退 {money(line.refund_cents)}</span>}
+                  {line.refund_cents > 0 && <span className="red-text">已退 {money(line.refund_cents)}</span>}
                 </div>
               </div>
             ))}
@@ -901,47 +1002,42 @@ function OrderDetail({ ctx, row }) {
             </div>
             {row.refund_cents > 0 && (
               <div className="od-between">
-                <span>已退款 {money(row.refund_cents)}</span>
+                <span className="muted">已退款 {money(row.refund_cents)}</span>
                 <strong>净额 {money(row.gross_cents - row.refund_cents)}</strong>
               </div>
             )}
           </Card>
           <Card className="od-panel">
             <h3>
-              <Truck size={17} />
+              <Truck size={17} aria-hidden="true" />
               物流包裹 <span className="od-count">{row.shipments.length}</span>
             </h3>
             {!row.shipments.length && (
-              <p className="od-muted">
+              <p className="muted">
                 {row.status === 'cancelled' ? '订单已取消。' : '尚未登记发货，可分多个包裹寄出。'}
               </p>
             )}
             {row.shipments.map((parcel) => (
               <div key={parcel.shipment_id} className="od-divider">
                 <div className="od-between">
-                  <strong>
+                  <strong className="mono">
                     {parcel.carrier} · {parcel.tracking_no}
                   </strong>
                   <Status value={parcel.delivered_at ? 'delivered' : 'shipped'} />
                 </div>
-                <p className="od-muted">
-                  {parcel.lines
-                    .map(
-                      (line) =>
-                        '#' +
-                        line.line_id +
-                        ' ' +
-                        row.lines.find((l) => l.line_id === line.line_id).sku +
-                        ' × ' +
-                        line.quantity,
-                    )
-                    .join('　')}
-                </p>
+                <div className="od-meta-chips">
+                  {parcel.lines.map((line) => (
+                    <span className="mono" key={line.line_id}>
+                      #{line.line_id} {row.lines.find((l) => l.line_id === line.line_id)?.sku} ×{' '}
+                      {line.quantity}
+                    </span>
+                  ))}
+                </div>
                 <ol className="od-tracking">
                   {parcel.tracking.map((item, i) => (
                     <li key={i}>
                       <time>{item.date}</time>
-                      {i === 0 ? '已发货' : item.note}
+                      <span>{i === 0 ? '已发货' : item.note}</span>
                     </li>
                   ))}
                 </ol>
@@ -968,17 +1064,18 @@ function OrderDetail({ ctx, row }) {
           {!!row.returns.length && (
             <Card className="od-panel">
               <h3>
-                <RotateCcw size={17} />
+                <RotateCcw size={17} aria-hidden="true" />
                 关联售后
               </h3>
               {row.returns.map((item) => (
                 <button
+                  type="button"
                   className="od-between od-jump"
                   key={item.return_id}
-                  onClick={() => go('/returns?id=' + item.return_id)}
+                  onClick={() => go('/returns?id=' + item.return_id, { scrollTop: true })}
                 >
-                  {item.return_id}
-                  <Status value={item.status} />
+                  <span className="mono">{item.return_id}</span>
+                  <Status value={item.status} context="return" />
                 </button>
               ))}
             </Card>
@@ -1018,16 +1115,18 @@ function ApplyReturn({ ctx, order, ticket }) {
   return (
     <Card className="od-panel">
       <div className="od-between">
-        <h3>{order.order_id}</h3>
+        <h3 className="mono">{order.order_id}</h3>
         <Status value={order.status} />
       </div>
       {!line ? (
-        <div>
-          <p className="od-muted">该订单暂无可申请的商品。请检查包裹签收情况和已有售后记录。</p>
-          <Button variant="link" onClick={() => ctx.go('/orders?id=' + order.order_id)}>
-            查看订单
-            <ArrowRight />
-          </Button>
+        <div className="od-stack">
+          <p className="muted">该订单暂无可申请的商品。请检查包裹签收情况和已有售后记录。</p>
+          <div>
+            <Button variant="link" className="px-0" onClick={() => ctx.go('/orders?id=' + order.order_id)}>
+              查看订单
+              <ArrowRight />
+            </Button>
+          </div>
         </div>
       ) : (
         <Submit
@@ -1037,11 +1136,11 @@ function ApplyReturn({ ctx, order, ticket }) {
           disabled={mismatch}
           done={(row) => {
             ctx.notify('售后申请已提交，等待审核。')
-            ctx.go('/returns?id=' + row.return_id)
+            ctx.go('/returns?id=' + row.return_id, { scrollTop: true })
           }}
         >
-          <Field label="订单商品">
-            <select
+          <Field title="订单商品">
+            <Select
               value={selected}
               onChange={(e) => {
                 setSelected(Number(e.target.value))
@@ -1053,17 +1152,17 @@ function ApplyReturn({ ctx, order, ticket }) {
                   #{l.line_id} · {l.sku} · {money(l.unit_cents)} / 件 · 可申请 {l.available_qty} 件
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
           <div className="od-pair">
-            <Field label="售后类型">
+            <Field title="售后类型">
               <Options
                 values={{ refund: '退货退款', exchange: '换货' }}
                 value={kind}
                 onChange={(e) => setKind(e.target.value)}
               />
             </Field>
-            <Field label="申请件数">
+            <Field title="申请件数">
               <Input
                 required
                 type="number"
@@ -1074,21 +1173,21 @@ function ApplyReturn({ ctx, order, ticket }) {
               />
             </Field>
             {kind === 'refund' && (
-              <Field label="退款金额 (€)">
+              <Field title="退款金额 (€)">
                 <Input
                   key={selected + '-' + count}
                   name="amount"
                   {...amountProps}
-                  defaultValue={price(line.unit_cents * Number(count))}
-                  max={price(line.unit_cents * Number(count))}
+                  defaultValue={euros(line.unit_cents * Number(count))}
+                  max={euros(line.unit_cents * Number(count))}
                 />
               </Field>
             )}
-            <Field label="原因分类">
+            <Field title="原因分类">
               <Options name="reason" values={reasons} />
             </Field>
           </div>
-          <Field label="凭证说明">
+          <Field title="凭证说明">
             <Textarea
               name="evidence"
               required
@@ -1096,7 +1195,7 @@ function ApplyReturn({ ctx, order, ticket }) {
               placeholder="说明商品情况和已核实的照片、物流记录等凭证"
             />
           </Field>
-          <Field label={'关联客服工单（选填） · ' + ctx.sku}>
+          <Field title={'关联客服工单（选填） · ' + ctx.sku}>
             <Input
               {...code}
               value={receipt}
@@ -1105,7 +1204,7 @@ function ApplyReturn({ ctx, order, ticket }) {
             />
           </Field>
           <Problem text={mismatch ? '工单需与订单商品一致。请切换至对应商品，或清空工单号。' : ''} />
-          <p className="od-muted">
+          <p className="explain">
             最近签收于 {line.last_delivery}
             。系统根据签收时间、原因与凭证做初筛，所有申请都需人工审核。
           </p>
@@ -1153,7 +1252,7 @@ function NewReturn({ ctx }) {
         (result.data ? (
           <ApplyReturn key={oid} ctx={ctx} order={result.data} ticket={ticket} />
         ) : (
-          <Loading result={result} />
+          <Read error={result.error} onRetry={result.retry} rows={4} />
         ))}
     </div>
   )
@@ -1170,8 +1269,8 @@ function ReturnDetail({ ctx, row }) {
     <>
       <div className="od-between">
         <div className="od-actions">
-          <h2>{row.return_id}</h2>
-          <Status value={row.status} />
+          <h2 className="mono">{row.return_id}</h2>
+          <Status value={row.status} context="return" />
         </div>
         {ctx.canReview && row.status === 'pending' && (
           <Button onClick={() => setDialog('审核售后')}>
@@ -1190,42 +1289,67 @@ function ReturnDetail({ ctx, row }) {
         <Card className="od-panel">
           <div className="od-between">
             <h3>{refund ? '退货退款' : '换货'}</h3>
-            <Button variant="link" className="px-0" onClick={() => ctx.go('/orders?id=' + row.order_id)}>
+            <Button
+              variant="link"
+              className="px-0"
+              onClick={() => ctx.go('/orders?id=' + row.order_id, { scrollTop: true })}
+            >
               原订单 {row.order_id}
               <ArrowRight />
             </Button>
           </div>
           <div className="od-between">
-            <strong>
+            <strong className="mono">
               #{row.line_id} · {row.sku} × {row.quantity}
             </strong>
-            {refund && <b>{money(row.refund_cents)}</b>}
+            {refund && <b className="text-base">{money(row.refund_cents)}</b>}
           </div>
           <div className="od-line">
             <h3>{reasons[row.reason]}</h3>
             <p>{row.evidence}</p>
-            {row.ticket_id && <small>关联工单 {row.ticket_id}</small>}
+            {row.ticket_id && (
+              <div>
+                <button
+                  type="button"
+                  className="ref mono text-xs"
+                  onClick={() => ctx.go('/support?id=' + row.ticket_id)}
+                >
+                  关联工单 {row.ticket_id}
+                </button>
+              </div>
+            )}
           </div>
-          <div className={row.assessment === 'verify' ? 'od-check od-check-warn' : 'od-check'}>
-            <h3>
+          <div className={row.assessment === 'verify' ? 'warn' : 'hint'}>
+            <div className="od-actions mb-1">
               {row.assessment === 'verify' ? <Clock3 size={16} /> : <CircleCheck size={16} />}
-              {row.assessment === 'verify' ? '待核实' : '初筛可受理'}
-            </h3>
-            {row.assessment_note}
+              <strong>{row.assessment === 'verify' ? '待核实' : '初筛可受理'}</strong>
+            </div>
+            <p>{row.assessment_note}</p>
           </div>
-          {row.review_note && <p>审核意见　{row.review_note}</p>}
+          {row.review_note && (
+            <p className="kv">
+              <span>审核意见</span>
+              <strong>{row.review_note}</strong>
+            </p>
+          )}
           {row.reference ? (
             <div className="od-divider">
-              <strong>外部回执　{row.reference}</strong>
+              <p className="kv">
+                <span>外部回执</span>
+                <strong className="mono">{row.reference}</strong>
+              </p>
               {row.tracking_no && (
-                <p>
-                  换货包裹　{row.carrier} · {row.tracking_no}
+                <p className="kv">
+                  <span>换货包裹</span>
+                  <strong className="mono">
+                    {row.carrier} · {row.tracking_no}
+                  </strong>
                 </p>
               )}
             </div>
           ) : (
             row.status === 'approved' && (
-              <p className="od-muted">
+              <p className="muted">
                 已核准。请在外部渠道完成{refund ? '退款' : '换货发货'}后，再由运营人员登记回执。
               </p>
             )
@@ -1234,9 +1358,11 @@ function ReturnDetail({ ctx, row }) {
         <HistoryPanel events={row.events} />
       </div>
       {dialog && (
-        <Popup
+        <Modal
+          wide
+          lockOutside
           title={dialog}
-          hint={
+          sub={
             review
               ? '请结合原订单和凭证人工确认。审核不会自动退款或寄件。'
               : '仅记录已完成的外部操作。确认后将更新经营统计。'
@@ -1246,17 +1372,21 @@ function ReturnDetail({ ctx, row }) {
           <Submit
             ctx={ctx}
             build={build}
+            close={() => setDialog('')}
             submit={review ? '确认审核' : '确认登记'}
             done={() => {
               setDialog('')
               ctx.notify(review ? '已保存审核结论' : '已登记外部回执')
             }}
           >
-            <strong>
-              {row.sku} × {row.quantity}　{refund ? '退款 ' + money(row.refund_cents) : '换货'}
-            </strong>
+            <div className="factbox row">
+              <strong className="mono">
+                {row.sku} × {row.quantity}
+              </strong>
+              <strong>{refund ? '退款 ' + money(row.refund_cents) : '换货'}</strong>
+            </div>
             {review ? (
-              <Field label="审核结论">
+              <Field title="审核结论">
                 <Options
                   name="decision"
                   defaultValue=""
@@ -1266,7 +1396,7 @@ function ReturnDetail({ ctx, row }) {
               </Field>
             ) : (
               <>
-                <Field label="外部流水回执号">
+                <Field title="外部流水回执号">
                   <Input name="reference" required {...code} />
                 </Field>
                 {!refund && (
@@ -1276,11 +1406,11 @@ function ReturnDetail({ ctx, row }) {
                 )}
               </>
             )}
-            <Field label={review ? '审核意见' : '处理说明（选填）'}>
+            <Field title={review ? '审核意见' : '处理说明（选填）'}>
               <Textarea name="note" required={review} maxLength={500} />
             </Field>
           </Submit>
-        </Popup>
+        </Modal>
       )}
     </>
   )
@@ -1294,15 +1424,15 @@ export function Orders({ ctx, returns = false }) {
     ctx.canEdit &&
     (ctx.params.has('order') || ctx.params.has('ticket') || ctx.params.get('create') === '1')
   const result = useLoad(ctx, id ? section + '/' + encodeURIComponent(id) : '')
+  function backToList() {
+    const saved = sessionStorage.getItem('cupdesk.list.' + section)
+    ctx.go('/' + section + (saved ? '?' + saved : ''), { scrollTop: true })
+  }
   return (
     <section className="od-ui od-stack" key={ctx.sku + '-' + section}>
       {(id || starting) && (
         <div>
-          <Button
-            variant="ghost"
-            className="px-0 hover:bg-transparent"
-            onClick={() => ctx.go('/' + section)}
-          >
+          <Button variant="ghost" className="px-2 -ml-2" onClick={backToList}>
             <ArrowLeft />
             返回{returns ? '售后' : '订单'}列表
           </Button>
@@ -1316,7 +1446,7 @@ export function Orders({ ctx, returns = false }) {
             <OrderDetail ctx={ctx} row={result.data} />
           )
         ) : (
-          <Loading result={result} />
+          <Read error={result.error} onRetry={result.retry} rows={4} />
         )
       ) : starting ? (
         <NewReturn key={ctx.params.toString()} ctx={ctx} />

@@ -1,0 +1,45 @@
+{
+  "page": "Cupdesk 全站（10 个工作台页 + 3 个公开页）",
+  "env": "Chrome Headless 模拟 375px / 768px / 1440px + 本机 HTTPS 隔离实例",
+  "gate": "passed",
+  "design_spec": "DESIGN.md",
+  "items": [
+    {
+      "id": "UI-01",
+      "status": "通过",
+      "expected": "沿用 Cupdesk 深森绿品牌基调，消除 Orders 双轨分裂、双页头、白卡单调堆砌与占位文本，全站统一 de-DE 欧元格式与语义状态徽章",
+      "observed": "全站 13 页已收敛至统一 Token 与组件体系，净收入拆解可视化比例条、活动 2×2 汇总卡、单轨货币与状态色全部核验一致，0 处占位文案、0 处内联样式、0 条控制台/CSP 报错",
+      "evidence": "1440-overview.png / 1440-analytics.png / 1440-ads.png / 1440-support.png / 1440-login.png"
+    },
+    {
+      "id": "UI-02",
+      "status": "通过",
+      "expected": "纯键盘可操作关键流程、趋势图与弹窗 Esc 退出，焦点轮廓清晰，正文/表头/分组标签/徽章对比度达 WCAG AA（>=4.5:1，大字号 >=3:1）",
+      "observed": "趋势折线图支持左右方向键与 Esc 复位，手工周报弹窗支持 Enter 打开与 Esc 关闭，跳过导航链接与输入框焦点环清晰可见；全站 11 个工作台路由自动扫描对比度违例为 0",
+      "evidence": "gate-report.json (keyboard=true, contrast_failures={})"
+    },
+    {
+      "id": "UI-03",
+      "status": "通过",
+      "expected": "登录错误保留输入并提示 alert、公开回执页缺 hash 不闪假文案、首页待办跳转带筛选参数、订单空态可一键重置且详情返回保留筛选、改密不一致保留输入",
+      "observed": "6 项核心异常与恢复路径实测全部通过；所有局部加载失败均提供重试按钮与骨架屏占位，原 window.confirm/window.prompt 已全部替换为站内弹窗/内联复制框",
+      "evidence": "gate-report.json (states 6/6 PASS) & tests/business_browser.py PASS"
+    },
+    {
+      "id": "UI-04",
+      "status": "通过",
+      "expected": "375px / 768px / 1440px 三档视口全路由 0 横向溢出，375px 主控件热区 >=44px，768px 订单表保持完整列对齐，动效尊重 prefers-reduced-motion",
+      "observed": "34 组视口×路由实测 scrollWidth === innerWidth（全部 0px 溢出）；375px 按钮/输入框/下拉框/弹窗关闭钮热区违例为 0；prefers-reduced-motion 下 transitionDuration 为 0s",
+      "evidence": "375-overview.png / 375-ads.png / 375-support.png / 375-products.png / 375-public-offer.png / 768-orders.png / 768-analytics.png"
+    }
+  ],
+  "regression": {
+    "unittest": "85 tests OK (3 optional broker tests skipped without CUPDESK_TEST_AMQP_URL)",
+    "browser_smoke": "PASS (legacy web/)",
+    "business_browser": "PASS (React frontend/dist full E2E + 10 mobile routes)"
+  },
+  "untested": [
+    "真机 iOS Safari 触控输入与 VoiceOver 读屏",
+    "外部 OpenAI / RabbitMQ 生产凭证联调（本次纯前端 UI/UX 升级未改动后端与队列逻辑）"
+  ]
+}

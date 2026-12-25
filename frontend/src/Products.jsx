@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   BookOpen,
   Plus,
   ArrowRight,
   CircleCheck,
-  Package,
   Save,
   Trash2,
   FileCheck,
@@ -17,9 +16,9 @@ import {
   Input,
   Textarea,
   Button,
-  Card,
   Panel,
   Modal,
+  ConfirmModal,
   Select,
   Empty,
   Status,
@@ -35,10 +34,19 @@ import {
   Clipboard,
 } from './shared'
 import { CupArt } from './Public'
-const blankFact = () => ({ label: '', terms: '', answer_de: '', source: '' })
+
+const blankFact = () => ({
+  _uid: crypto.randomUUID(),
+  label: '',
+  terms: '',
+  answer_de: '',
+  source: '',
+})
+
 function NewProduct({ ctx }) {
   const [busy, act] = useAct(ctx.notify)
   const [error, warning] = useState('')
+  const close = () => ctx.go('/products', { keepScroll: true })
   function create(e) {
     e.preventDefault()
     const body = Object.fromEntries(new FormData(e.currentTarget))
@@ -60,9 +68,10 @@ function NewProduct({ ctx }) {
   }
   return (
     <Modal
+      lockOutside
       title="新建商品"
       sub="先登记已核实的随行杯规格。SKU、容量与日预算上限创建后锁定。"
-      close={() => ctx.go('/products')}
+      close={close}
     >
       <form className="form" onSubmit={create}>
         <Field title="商品名称">
@@ -83,27 +92,35 @@ function NewProduct({ ctx }) {
           <input type="checkbox" required />
           我已确认该商品的杯身可机洗、杯盖必须手洗。
         </label>
-        {error && <p className="error">{error}</p>}
-        <Send busy={busy}>新建并切换</Send>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="form-actions">
+          <Button type="button" variant="outline" disabled={busy} onClick={close}>
+            取消
+          </Button>
+          <Send busy={busy}>新建并切换</Send>
+        </div>
       </form>
     </Modal>
   )
 }
+
 function ProductForm({ ctx }) {
   const { profile: p, isAdmin, api, refresh, notify, go } = ctx
-  const [list, change] = useState(() => p.facts.map((f) => ({ ...f, terms: f.terms.join('，') })))
-  const [history, show] = useState(false),
-    [busy, act] = useAct(notify)
-  const [revs, error] = useLoad(() => api('profile/history'), [api, p.revision])
+  const [list, change] = useState(() =>
+    p.facts.map((f) => ({ ...f, _uid: f.id || crypto.randomUUID(), terms: f.terms.join('，') })),
+  )
+  const [dirty, setDirty] = useState(false)
+  const [history, show] = useState(false)
+  const [pendingBody, setPendingBody] = useState(null)
+  const [busy, act] = useAct(notify)
+  const [revs, error, retryRevs] = useLoad(() => api('profile/history'), [api, p.revision])
   const active = ctx.campaigns.some((c) => ['active', 'scheduled'].includes(c.status))
-  function submit(e) {
-    e.preventDefault()
-    const body = Object.fromEntries(new FormData(e.currentTarget))
-    if (
-      active &&
-      !window.confirm('保存新版本会暂停当前商品的公开推广页，需重新制作并审核素材。确认继续？')
-    )
-      return
+
+  function performSave(body) {
     act(async () => {
       const facts = list.map((f) => ({
         label: f.label.trim(),
@@ -121,20 +138,35 @@ function ProductForm({ ctx }) {
         unit_cost_cents: cents(body.unit_cost_cents),
         facts,
       })
+      setPendingBody(null)
+      setDirty(false)
       await refresh()
       notify('已保存第 ' + row.revision + ' 版商品档案')
     })
   }
-  function edit(i, k, v) {
-    change((old) => old.map((f, j) => (i === j ? { ...f, [k]: v } : f)))
+
+  function submit(e) {
+    e.preventDefault()
+    const body = Object.fromEntries(new FormData(e.currentTarget))
+    if (active) {
+      setPendingBody(body)
+      return
+    }
+    performSave(body)
   }
+
+  function edit(uid, k, v) {
+    setDirty(true)
+    change((old) => old.map((f) => (f._uid === uid ? { ...f, [k]: v } : f)))
+  }
+
   return (
     <div className="work-grid">
       <div className="stack">
         <Panel
           title={p.name}
           sub={p.sku}
-          action={<span className="pill">{p.revision ? 'v' + p.revision : '待补充'}</span>}
+          action={<span className="pill mono">{p.revision ? 'v' + p.revision : '待补充'}</span>}
         >
           <div className="art-card">
             <CupArt />
@@ -145,21 +177,24 @@ function ProductForm({ ctx }) {
             ['杯身', '可机洗'],
             ['杯盖', '必须手洗'],
             ['预算上限', money(p.daily_limit * 100) + ' / 日'],
+            ['已核实卖点', list.length + ' / 20 条'],
           ].map(([k, v]) => (
             <p className="kv" key={k}>
               <span>{k}</span>
               <b>{v}</b>
             </p>
           ))}
-          <Button variant="outline" onClick={() => show(true)}>
-            <History />
-            版本记录
-          </Button>
-          {p.revision > 0 && ctx.canEdit && (
-            <Button onClick={() => go('/content')}>
-              制作内容 <ArrowRight />
+          <div className="actions">
+            <Button variant="outline" onClick={() => show(true)}>
+              <History />
+              版本记录
             </Button>
-          )}
+            {p.revision > 0 && ctx.canEdit && (
+              <Button onClick={() => go('/content')}>
+                制作内容 <ArrowRight />
+              </Button>
+            )}
+          </div>
         </Panel>
         {history && (
           <Modal
@@ -168,14 +203,14 @@ function ProductForm({ ctx }) {
             close={() => show(false)}
           >
             {!revs ? (
-              <Read error={error} />
+              <Read error={error} onRetry={retryRevs} rows={3} />
             ) : !revs.items.length ? (
               <Empty title="还没有保存记录" />
             ) : (
               revs.items.map((r) => (
                 <details key={r.revision} className="history">
                   <summary>
-                    v{r.revision} · {r.editor} · {dateTime(r.updated_at)}
+                    <span className="mono">v{r.revision}</span> · {r.editor} · {dateTime(r.updated_at)}
                   </summary>
                   <p>
                     {r.name_de} · {money(r.price_cents)} / 成本 {money(r.unit_cost_cents)}
@@ -191,7 +226,7 @@ function ProductForm({ ctx }) {
           </Modal>
         )}
       </div>
-      <form className="stack" onSubmit={submit}>
+      <form className="stack" onSubmit={submit} onChange={() => setDirty(true)}>
         <Panel title="销售资料" sub="向顾客展示德语名称和售价。成本只用于内部经营核算。">
           <fieldset disabled={!isAdmin} className="form">
             <Field title="德语商品名">
@@ -230,7 +265,7 @@ function ProductForm({ ctx }) {
         </Panel>
         <Panel
           title="卖点与客服知识"
-          sub="用已核实的德语表述支持内容生成和客户问答。来源仅团队可见。"
+          sub={'用已核实的德语表述支持内容生成和客户问答（' + list.length + ' / 20 条）。来源仅团队可见。'}
           action={
             isAdmin && (
               <Button
@@ -238,7 +273,10 @@ function ProductForm({ ctx }) {
                 disabled={list.length >= 20}
                 variant="outline"
                 size="sm"
-                onClick={() => change((xs) => [...xs, blankFact()])}
+                onClick={() => {
+                  setDirty(true)
+                  change((xs) => [...xs, blankFact()])
+                }}
               >
                 <Plus />
                 添加资料
@@ -254,7 +292,7 @@ function ProductForm({ ctx }) {
             />
           )}
           {list.map((f, i) => (
-            <fieldset disabled={!isAdmin} className="factbox form" key={i}>
+            <fieldset disabled={!isAdmin} className="factbox form" key={f._uid}>
               <div className="row">
                 <b>资料 {i + 1}</b>
                 {isAdmin && (
@@ -262,8 +300,11 @@ function ProductForm({ ctx }) {
                     variant="ghost"
                     type="button"
                     size="icon"
-                    aria-label="移除资料"
-                    onClick={() => change((xs) => xs.filter((_, j) => j !== i))}
+                    aria-label={'移除资料 ' + (i + 1)}
+                    onClick={() => {
+                      setDirty(true)
+                      change((xs) => xs.filter((item) => item._uid !== f._uid))
+                    }}
                   >
                     <Trash2 />
                   </Button>
@@ -276,7 +317,7 @@ function ProductForm({ ctx }) {
                     minLength={2}
                     maxLength={44}
                     value={f.label}
-                    onChange={(e) => edit(i, 'label', e.target.value)}
+                    onChange={(e) => edit(f._uid, 'label', e.target.value)}
                     placeholder="保温时长"
                   />
                 </Field>
@@ -284,7 +325,7 @@ function ProductForm({ ctx }) {
                   <Input
                     required
                     value={f.terms}
-                    onChange={(e) => edit(i, 'terms', e.target.value)}
+                    onChange={(e) => edit(f._uid, 'terms', e.target.value)}
                     placeholder="保温, warm, heiß"
                   />
                 </Field>
@@ -296,7 +337,7 @@ function ProductForm({ ctx }) {
                   minLength={3}
                   maxLength={420}
                   value={f.answer_de}
-                  onChange={(e) => edit(i, 'answer_de', e.target.value)}
+                  onChange={(e) => edit(f._uid, 'answer_de', e.target.value)}
                   placeholder="仅填写有依据的表述"
                 />
               </Field>
@@ -306,23 +347,37 @@ function ProductForm({ ctx }) {
                   minLength={2}
                   maxLength={140}
                   value={f.source}
-                  onChange={(e) => edit(i, 'source', e.target.value)}
+                  onChange={(e) => edit(f._uid, 'source', e.target.value)}
                   placeholder="说明书页码、检测报告编号等"
                 />
               </Field>
             </fieldset>
           ))}
-          {active && <p className="warn">保存会暂停旧版推广页，历史订单和素材不会改变。</p>}
-          {isAdmin ? (
+          {active && <p className="warn">保存新版本会暂停当前商品的旧版推广页，历史订单和素材不会改变。</p>}
+          {!isAdmin && <p className="muted">仅管理员可以更新商品档案。</p>}
+        </Panel>
+        {isAdmin && (
+          <div className="sticky-save-bar">
+            <span>
+              {dirty ? '有未保存修改 · ' : ''}共 {list.length} / 20 条卖点知识
+            </span>
             <Send busy={busy}>
               <Save />
               保存商品档案
             </Send>
-          ) : (
-            <p className="muted">仅管理员可以更新商品档案。</p>
-          )}
-        </Panel>
+          </div>
+        )}
       </form>
+      {pendingBody && (
+        <ConfirmModal
+          title="确认保存新版商品档案？"
+          description="当前商品存在生效或排期中的公开推广页。保存新版本会暂停旧推广页，需使用新版本重新制稿并审核后发布。"
+          confirmLabel="确认保存新版本"
+          busy={busy}
+          onConfirm={() => performSave(pendingBody)}
+          onClose={() => setPendingBody(null)}
+        />
+      )}
     </div>
   )
 }
@@ -337,6 +392,8 @@ function Creative({ ctx }) {
   const [parent, setParent] = useState(null)
   const [original, setOriginal] = useState(state.original)
   const [mode, setMode] = useState(p.revision ? 'create' : 'correct')
+  const formPanel = useRef(null)
+
   function generate(e) {
     e.preventDefault()
     act(async () => {
@@ -351,14 +408,17 @@ function Creative({ ctx }) {
             })
           : await api('copies', { original_de: original, tone })
       await refresh()
-      go('/content?id=' + row.copy_id)
+      setParent(null)
+      go('/content?id=' + row.copy_id, { keepScroll: true })
       notify('已生成独立版本 ' + row.copy_id)
     })
   }
+
   function revise() {
     if (!item.brief) {
       setMode('correct')
       setOriginal(item.original_de)
+      formPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       return
     }
     setParent(item.copy_id)
@@ -366,21 +426,27 @@ function Creative({ ctx }) {
     setTone(item.tone)
     check(item.brief.revision === p.revision ? item.brief.fact_ids : [])
     setMode('create')
-    window.scrollTo(0, 0)
+    formPanel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
+
   return (
     <div className="stack">
-      <div className="equal-grid">
+      <div className="equal-grid" ref={formPanel}>
         <Panel
           title="制作素材"
           sub={'商品依据 · ' + (p.revision ? '第 ' + p.revision + ' 版' : '初始清洗规范')}
         >
-          <div className="segments">
+          <div className="segments" role="group" aria-label="创作模式">
             {[
               ['create', '按资料生成'],
               ['correct', '校对清洗文案'],
             ].map(([v, label]) => (
-              <button key={v} aria-pressed={mode === v} onClick={() => setMode(v)}>
+              <button
+                type="button"
+                key={v}
+                aria-pressed={mode === v}
+                onClick={() => setMode(v)}
+              >
                 {label}
               </button>
             ))}
@@ -400,12 +466,14 @@ function Creative({ ctx }) {
                 {mode === 'create' ? (
                   <>
                     {parent && (
-                      <p className="hint">
-                        基于 {parent} 另存版本{' '}
+                      <div className="hint row">
+                        <span>
+                          正在基于 <span className="mono">{parent}</span> 另存新版本
+                        </span>
                         <button type="button" className="ref" onClick={() => setParent(null)}>
                           取消关联
                         </button>
-                      </p>
+                      </div>
                     )}
                     <Field title="使用场景">
                       <Select value={channel} onChange={(e) => choose(e.target.value)}>
@@ -415,10 +483,13 @@ function Creative({ ctx }) {
                       </Select>
                     </Field>
                     <div className="factbox">
-                      <b>选择已核实卖点</b>
+                      <div className="row">
+                        <b>选择已核实卖点</b>
+                        <span className="pill">已选 {facts.length} / 6 条</span>
+                      </div>
                       <p className="check">
-                        <CircleCheck size={15} />
-                        {p.capacity_ml} ml · 杯身可机洗，杯盖须手洗
+                        <CircleCheck size={15} aria-hidden="true" />
+                        {p.capacity_ml} ml · 杯身可机洗，杯盖须手洗（默认包含）
                       </p>
                       {p.facts.map((f) => (
                         <label className="check" key={f.id}>
@@ -432,10 +503,13 @@ function Creative({ ctx }) {
                               )
                             }
                           />
-                          {f.label}
+                          <span>{f.label}</span>
                           <small>{f.source}</small>
                         </label>
                       ))}
+                      {facts.length >= 6 && (
+                        <small>已达单稿 6 条卖点上限，取消勾选任意项后可更换。</small>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -456,6 +530,7 @@ function Creative({ ctx }) {
                     <option value="compact">精简短句</option>
                   </Select>
                 </Field>
+                {!canEdit && <p className="muted">审核员仅可查阅与复制已生成的素材版本。</p>}
                 <Send busy={busy}>
                   <Sparkles />
                   {mode === 'create' ? '生成素材版本' : '生成候选稿'}
@@ -509,29 +584,35 @@ function Creative({ ctx }) {
           <Empty title="暂未制作素材" />
         ) : (
           <div className="list">
-            {state.copies.map((c) => (
-              <button
-                key={c.copy_id}
-                className={'list-row ' + (item?.copy_id === c.copy_id ? 'picked' : '')}
-                onClick={() => go('/content?id=' + c.copy_id)}
-              >
-                <span>
-                  <b>{c.title_de}</b>
-                  <small>
-                    {c.copy_id} · {channels[c.channel] || '清洗校对'}{' '}
-                    {c.brief?.parent_id ? ' · 基于 ' + c.brief.parent_id : ''}
-                  </small>
-                </span>
-                <small>{dateTime(c.created_at)}</small>
-                <ArrowRight size={16} />
-              </button>
-            ))}
+            {state.copies.map((c) => {
+              const activeRow = item?.copy_id === c.copy_id
+              return (
+                <button
+                  type="button"
+                  key={c.copy_id}
+                  aria-current={activeRow ? 'true' : undefined}
+                  className={'list-row ' + (activeRow ? 'picked' : '')}
+                  onClick={() => go('/content?id=' + c.copy_id, { keepScroll: true })}
+                >
+                  <span>
+                    <b>{c.title_de}</b>
+                    <small>
+                      <span className="mono">{c.copy_id}</span> · {channels[c.channel] || '清洗校对'}
+                      {c.brief?.parent_id ? ' · 基于 ' + c.brief.parent_id : ''}
+                    </small>
+                  </span>
+                  <small>{dateTime(c.created_at)}</small>
+                  <ArrowRight size={16} aria-hidden="true" />
+                </button>
+              )
+            })}
           </div>
         )}
       </Panel>
     </div>
   )
 }
+
 export default function Products({ ctx, compose }) {
   if (compose) return <Creative ctx={ctx} />
   return (

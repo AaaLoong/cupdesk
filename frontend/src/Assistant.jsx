@@ -20,23 +20,26 @@ const prompts = [
   [Headset, '核实顾客问题', '帮我回复顾客：这款杯子能保温多久？'],
   [ChartColumnIncreasing, '复盘近期经营', '最近7天的销售额和退款是多少？'],
 ]
+
 export default function Assistant({ ctx }) {
   const { api, sku, revision, refresh, canEdit, notify, go, params } = ctx
   const id = params.get('id')
   const [history, show] = useState(false)
   const [input, set] = useState(''),
     [busy, act] = useAct(notify)
-  const [config, error] = useLoad(() => api('chat'), [api, revision])
-  const [thread, te] = useLoad(
+  const [config, error, retryConfig] = useLoad(() => api('chat'), [api, revision])
+  const [thread, te, retryThread] = useLoad(
     () => (id ? api('chat/' + encodeURIComponent(id)) : Promise.resolve({ turns: [] })),
     [id, api, revision],
   )
   const last = useRef({}),
     field = useRef(),
     bottom = useRef()
+
   useEffect(() => {
     if (thread?.turns.length) bottom.current?.scrollIntoView({ behavior: 'instant', block: 'end' })
   }, [thread])
+
   async function submit(e) {
     e.preventDefault()
     const message = input.trim()
@@ -47,11 +50,12 @@ export default function Assistant({ ctx }) {
       const result = await api('chat', { message, conversation_id: id }, last.current.key)
       last.current = {}
       set('')
-      go('/chat?id=' + result.conversation_id)
+      go('/chat?id=' + result.conversation_id, { keepScroll: true })
       await refresh()
       field.current?.focus()
     })
   }
+
   function jump(r) {
     if (r.order_id) return go('/orders?id=' + r.order_id)
     if (r.agent === 'analytics' && !r.actual) return go('/analytics?weekly=1')
@@ -61,14 +65,15 @@ export default function Assistant({ ctx }) {
         (r.ref ? '?' + (r.agent === 'ads' ? 'plan' : 'id') + '=' + encodeURIComponent(r.ref) : ''),
     )
   }
+
   return (
     <div className="assistant">
       <div className="row">
         <div>
           <h1>运营助手</h1>
           <p className="muted">
-            {sku} · {config?.router_model ? '模型分类' : '本地规则识别'} ·{' '}
-            {canEdit ? '团队会话' : '仅可查阅'}
+            <span className="mono">{sku}</span> · {config?.router_model ? '模型分类' : '本地规则识别'} ·{' '}
+            {canEdit ? '团队会话' : '只读查阅'}
           </p>
         </div>
         <div className="actions">
@@ -76,43 +81,58 @@ export default function Assistant({ ctx }) {
             <History />
             历史记录
           </Button>
-          <Button
-            variant="outline"
-            onClick={() => {
-              set('')
-              go('/chat')
-            }}
-            disabled={busy}
-          >
-            <Plus />
-            新对话
-          </Button>
+          {canEdit && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                set('')
+                go('/chat')
+              }}
+              disabled={busy}
+            >
+              <Plus />
+              新对话
+            </Button>
+          )}
         </div>
       </div>
+
+      {!canEdit && (
+        <p className="hint">当前为审核员只读权限，可从右上角「历史记录」查看团队已执行的对话与结果。</p>
+      )}
+
       {!config || !thread ? (
-        <Read error={te || error} />
+        <Read
+          error={te || error}
+          onRetry={() => {
+            retryConfig()
+            retryThread()
+          }}
+          rows={4}
+        />
       ) : (
         <>
-          <div className="turns">
+          <div className="turns" aria-live="polite">
             {!thread.turns.length ? (
               <div className="starters">
-                <span className="spark">
-                  <Sparkles size={30} />
+                <span className="spark" aria-hidden="true">
+                  <Sparkles size={28} />
                 </span>
                 <h2>今天要处理什么？</h2>
                 <p>可以从一条问题开始，也可以把制稿、送审和经营复盘放在同一条任务里。</p>
                 <div className="equal-grid">
                   {prompts.map(([Icon, title, q]) => (
                     <button
+                      type="button"
                       key={title}
                       disabled={!canEdit}
                       onClick={() => {
                         set(q)
-                        field.current.focus()
+                        field.current?.focus()
                       }}
                     >
                       <b>
-                        <Icon size={18} />
+                        <Icon size={17} aria-hidden="true" />
                         {title}
                       </b>
                       <small>{q}</small>
@@ -125,21 +145,22 @@ export default function Assistant({ ctx }) {
                 <div className="turn" key={t.id}>
                   <p className="query">{t.message}</p>
                   <div className="assistant-name">
-                    <Sparkles size={18} />
+                    <Sparkles size={17} aria-hidden="true" />
                     运营助手 <small>{dateTime(t.created_at)}</small>
                   </div>
                   <p>{t.summary}</p>
                   {t.results.map((r, i) => (
                     <Card className="answer" key={i}>
                       <div className="row">
-                        <strong>{modules[r.agent]}</strong>
+                        <strong>{modules[r.agent] || r.agent}</strong>
                         <Status value={r.status} />
                       </div>
                       <p className="pre">{r.text}</p>
                       <div className="actions">
                         {r.ref && <code>{r.ref}</code>}
                         <Button size="sm" variant="link" onClick={() => jump(r)}>
-                          {r.order_id ? '查看订单' : '查看' + modules[r.agent]} <ArrowUpRight />
+                          {r.order_id ? '查看订单' : '查看' + (modules[r.agent] || '详情')}{' '}
+                          <ArrowUpRight />
                         </Button>
                       </div>
                     </Card>
@@ -148,8 +169,8 @@ export default function Assistant({ ctx }) {
               ))
             )}
             {busy && (
-              <p className="loading">
-                <LoaderCircle className="animate-spin" />
+              <p className="loading" role="status">
+                <LoaderCircle className="animate-spin" size={16} />
                 正在读取商品和业务记录…
               </p>
             )}
@@ -187,6 +208,7 @@ export default function Assistant({ ctx }) {
           )}
         </>
       )}
+
       {history && (
         <Modal
           title="团队历史对话"
@@ -194,24 +216,28 @@ export default function Assistant({ ctx }) {
           close={() => show(false)}
         >
           {config?.threads.length ? (
-            config.threads.map((r) => (
-              <button
-                className="list-row"
-                key={r.id}
-                onClick={() => {
-                  show(false)
-                  go('/chat?id=' + r.id)
-                  set('')
-                }}
-              >
-                <span>
-                  <b>{r.title}</b>
-                  <small>
-                    {dateTime(r.updated_at)} · {r.count} 轮
-                  </small>
-                </span>
-              </button>
-            ))
+            <div className="list">
+              {config.threads.map((r) => (
+                <button
+                  type="button"
+                  className={'list-row ' + (r.id === id ? 'picked' : '')}
+                  aria-current={r.id === id ? 'true' : undefined}
+                  key={r.id}
+                  onClick={() => {
+                    show(false)
+                    go('/chat?id=' + r.id)
+                    set('')
+                  }}
+                >
+                  <span>
+                    <b>{r.title}</b>
+                    <small>
+                      {dateTime(r.updated_at)} · {r.count} 轮
+                    </small>
+                  </span>
+                </button>
+              ))}
+            </div>
           ) : (
             <Empty title="暂无对话" />
           )}

@@ -6,8 +6,10 @@ import {
   LockKeyhole,
   ReceiptText,
   RefreshCcw,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
-import { Button, Field, Input, Send, Textarea, call, money, useLoad } from './shared'
+import { Button, Field, Input, Send, Skeleton, Textarea, call, money, useLoad } from './shared'
 
 export function Logo() {
   return (
@@ -26,6 +28,7 @@ export function Logo() {
     </div>
   )
 }
+
 export function CupArt({ duo = false }) {
   const uid = duo ? 'two' : 'one'
   const paint = (n) => 'url(#' + uid + n + ')'
@@ -120,7 +123,9 @@ export function CupArt({ duo = false }) {
 
 export function Login() {
   const [error, setError] = useState(''),
-    [busy, setBusy] = useState(false)
+    [busy, setBusy] = useState(false),
+    [showPw, setShowPw] = useState(false)
+
   function sign(e) {
     e.preventDefault()
     if (busy) return
@@ -136,6 +141,7 @@ export function Login() {
         setBusy(false)
       })
   }
+
   return (
     <main className="sign-page">
       <div className="sign-intro">
@@ -165,14 +171,24 @@ export function Login() {
               />
             </Field>
             <Field title="密码">
-              <Input
-                autoComplete="current-password"
-                name="password"
-                type="password"
-                placeholder="输入密码"
-                required
-                maxLength="128"
-              />
+              <div className="password-wrap">
+                <Input
+                  autoComplete="current-password"
+                  name="password"
+                  type={showPw ? 'text' : 'password'}
+                  placeholder="输入密码"
+                  required
+                  maxLength="128"
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={showPw ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShowPw((v) => !v)}
+                >
+                  {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
             </Field>
             {error && (
               <p className="error" role="alert">
@@ -184,7 +200,7 @@ export function Login() {
             </Send>
           </form>
           <small>
-            <LockKeyhole size={14} />
+            <LockKeyhole size={14} aria-hidden="true" />
             仅限团队成员访问
           </small>
         </div>
@@ -197,15 +213,17 @@ export function Login() {
 }
 
 export function Offer({ slug }) {
-  const [item, error] = useLoad(() => call('public/offer/' + slug), [slug])
+  const [item, error, retry] = useLoad(() => call('public/offer/' + slug), [slug])
   const [failure, setFailure] = useState(false),
     [busy, setBusy] = useState(false)
   const key = useRef(crypto.randomUUID())
+
   async function ask(e) {
     e.preventDefault()
     const question = e.currentTarget.elements.question.value.trim()
     if (busy || !question) return
     setBusy(true)
+    setFailure(false)
     try {
       const r = await call('public/offer/' + slug + '/questions', { question }, key.current)
       location.assign('/reply#' + r.receipt)
@@ -214,13 +232,34 @@ export function Offer({ slug }) {
       setBusy(false)
     }
   }
+
   return (
     <main className="offer" lang="de">
       <Logo />
       {error ? (
-        <h1>Dieses Angebot ist zurzeit nicht verfügbar.</h1>
+        <section>
+          <div className="stack">
+            <h1>Dieses Angebot ist zurzeit nicht verfügbar.</h1>
+            <p className="muted">Bitte versuchen Sie es später erneut oder prüfen Sie den Link.</p>
+            <div>
+              <Button variant="outline" onClick={retry}>
+                <RefreshCcw />
+                Erneut laden
+              </Button>
+            </div>
+          </div>
+        </section>
       ) : !item ? (
-        <p>Wird geladen…</p>
+        <section aria-label="Angebot wird geladen" role="status">
+          <Skeleton className="h-80 w-full rounded-xl" />
+          <div className="stack">
+            <Skeleton className="h-5 w-28" />
+            <Skeleton className="h-10 w-3/4" />
+            <Skeleton className="h-7 w-24" />
+            <Skeleton className="h-24 w-full" />
+            <Skeleton className="h-32 w-full" />
+          </div>
+        </section>
       ) : (
         <section>
           <div className="public-art">
@@ -251,7 +290,9 @@ export function Offer({ slug }) {
                 Frage senden <ArrowUpRight />
               </Send>
               {failure && (
-                <p className="error">Bitte prüfen Sie Ihre Eingabe und versuchen Sie es erneut.</p>
+                <p className="error" role="alert">
+                  Bitte prüfen Sie Ihre Eingabe und versuchen Sie es erneut.
+                </p>
               )}
             </form>
           </div>
@@ -260,54 +301,85 @@ export function Offer({ slug }) {
     </main>
   )
 }
+
 export function Reply() {
   const code = location.hash.slice(1)
   const [n, setN] = useState(0)
-  const [answer, error] = useLoad(() => call('public/reply', { receipt: code }), [n])
+  const [answer, error] = useLoad(
+    () => (code ? call('public/reply', { receipt: code }) : Promise.reject(new Error('missing'))),
+    [code, n],
+  )
   const [done, setDone] = useState(false)
+  const [manualCopy, setManualCopy] = useState(false)
+  const loading = !answer && !error
+
   return (
     <main className="reply" lang="de">
       <Logo />
       <section>
-        <ReceiptText size={30} />
-        <h1>
-          {error
-            ? 'Link nicht gefunden'
-            : answer?.status === 'resolved'
-              ? 'Ihre Antwort'
-              : 'Ihre Anfrage'}
-        </h1>
-        {error ? (
-          <p>Bitte prüfen Sie den Link.</p>
+        <ReceiptText size={30} aria-hidden="true" />
+        {loading ? (
+          <div className="skeleton-stack" role="status" aria-label="Antwort wird abgerufen">
+            <Skeleton className="h-9 w-48" />
+            <Skeleton className="h-20 w-full" />
+            <Skeleton className="h-10 w-44" />
+          </div>
         ) : (
           <>
-            <p>
-              {answer?.answer_de ||
-                'Unser Team prüft Ihre Frage. Bewahren Sie diesen persönlichen Link auf und öffnen Sie ihn später erneut.'}
-            </p>
-            <Button
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(location.href)
-                  setDone(true)
-                } catch {
-                  window.prompt('Link', location.href)
-                }
-              }}
-            >
-              {done ? (
-                <>
-                  <CheckCircle2 />
-                  Link kopiert
-                </>
-              ) : (
-                'Antwort-Link kopieren'
-              )}
-            </Button>
-            <Button variant="outline" onClick={() => setN(n + 1)}>
-              <RefreshCcw />
-              Aktualisieren
-            </Button>
+            <h1>
+              {error
+                ? 'Link nicht gefunden'
+                : answer.status === 'resolved'
+                  ? 'Ihre Antwort'
+                  : 'Ihre Anfrage'}
+            </h1>
+            {error ? (
+              <p>Bitte prüfen Sie den Link und versuchen Sie es erneut.</p>
+            ) : (
+              <>
+                <p>
+                  {answer.answer_de ||
+                    'Unser Team prüft Ihre Frage. Bewahren Sie diesen persönlichen Link auf und öffnen Sie ihn später erneut.'}
+                </p>
+                <div className="reply-actions">
+                  <Button
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(location.href)
+                        setDone(true)
+                        setManualCopy(false)
+                      } catch {
+                        setManualCopy(true)
+                      }
+                    }}
+                  >
+                    {done ? (
+                      <>
+                        <CheckCircle2 />
+                        Link kopiert
+                      </>
+                    ) : (
+                      'Antwort-Link kopieren'
+                    )}
+                  </Button>
+                  <Button variant="outline" onClick={() => setN(n + 1)}>
+                    <RefreshCcw />
+                    Aktualisieren
+                  </Button>
+                </div>
+                {manualCopy && (
+                  <div className="copy-url-fallback">
+                    <small>Bitte kopieren Sie diesen Link manuell:</small>
+                    <Input
+                      readOnly
+                      aria-label="Persönlicher Antwort-Link"
+                      value={location.href}
+                      onFocus={(e) => e.currentTarget.select()}
+                    />
+                  </div>
+                )}
+              </>
+            )}
           </>
         )}
       </section>
