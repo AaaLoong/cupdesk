@@ -23,6 +23,7 @@ class CopyRequest(Form):
 
 class Question(Form):
     question: str = Field(min_length=2, max_length=600)
+    order_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class Turn(TypedDict, total=False):
@@ -137,13 +138,35 @@ class Operations:
             return {"missing": True, "retrieval": "unmatched"}
         return {"matched": [ref], "missing": False, "retrieval": "vector"}
 
-    async def ask(self, question: str, *, request_id=None):
+    async def ask(self, question: str, *, request_id=None, order_id=None):
         if request_id and self.workspace.store:
             old = self.workspace.store.by_request("tickets", request_id)
             if old:
-                if old["question"] != question:
+                if old["question"] != question or old.get("order_id") != order_id:
                     raise Conflict("同一请求的问题已改变。")
                 return old
+        merch = getattr(self.workspace, "merch", None)
+        if merch:
+            sku = self.workspace.catalog["product"]["sku"]
+            if order_id:
+                from .commerce import order_reply
+
+                verified = order_reply(merch.accounts, sku, order_id, question)
+            else:
+                verified = merch.question(sku, question)
+            if verified:
+                row = {
+                    **verified,
+                    "ticket_id": new_id("CS"),
+                    "question": question,
+                    "created_at": stamp(),
+                }
+                return self.workspace.append(
+                    "tickets",
+                    row,
+                    request=request_id,
+                    fields=("question", "order_id") if order_id else ("question",),
+                )
         with tracing_context(enabled=False):
             turn = await self.graph.ainvoke({"question": question})
         result = {

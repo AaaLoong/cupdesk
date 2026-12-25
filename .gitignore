@@ -17,3 +17,6 @@ __pycache__/
 backups/
 artifacts/
 *.tar.gz
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/

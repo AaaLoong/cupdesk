@@ -92,6 +92,13 @@ class PlanExecutor(AgentExecutor):
                     return previous
             copy = self.workspace.find(state, "copies", "copy_id", proposal.copy_id)
             data = {**self.workspace.defaults["ads"], **proposal.model_dump()}
+            if copy.get("revision"):
+                data.update(
+                    audience=copy["audience"],
+                    channel={"store": "商品详情页", "email": "邮件推广", "search": "搜索推广"}[
+                        copy["channel"]
+                    ],
+                )
             verdict = prepare_plan(data, copy)
             row = {
                 **data,

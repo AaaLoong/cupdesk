@@ -4,6 +4,8 @@
 
 ## 入口与权限
 
+本版的 React 工作台在 `frontend/`。在构建机用 Node.js 24 和锁文件生成静态资源，部署时连同 Python 源码一起交付。浏览器只访问同源接口。公开活动页和顾客回执可匿名访问，后台业务与原始数据均要求团队登录。顾客回执的访问码留在链接片段，浏览器通过请求体取答复，不要把回执链接分享给无关人员。
+
 | 功能 | 运营 | 审核员 | 管理员 |
 | --- | --- | --- | --- |
 | 查阅团队商品、记录和已审核方案 | 是 | 是 | 是 |
@@ -22,7 +24,7 @@
 
 ## 初次安装
 
-以 Debian 或 Ubuntu、Python 3.12、systemd、Nginx 为例。下列命令由有部署权限的用户在仓库根目录运行。初次安装前确认目标路径空闲。示例中的域名和证书需要替换。生产数据目录和代码目录必须分开。
+以 Debian 或 Ubuntu、Python 3.12、systemd、Nginx 为例。下列命令由有部署权限的用户在仓库根目录运行。首次安装前确认目标路径空闲。示例中的域名和证书需要替换。生产数据目录和代码目录必须分开。已有服务升级前先备份全部 SQLite 文件，并在隔离目录恢复验证。新表在控制库上增量创建，不清空原商品和订单。
 
 ```sh
 sudo useradd --system --home-dir /var/lib/cupdesk --shell /usr/sbin/nologin cupdesk
@@ -32,7 +34,12 @@ sudo install -d -m 0700 /etc/cupdesk/tls
 sudo install -d -m 0700 -o cupdesk -g cupdesk /var/lib/cupdesk /var/backups/cupdesk
 release=/opt/cupdesk/releases/$(git rev-parse --short=12 HEAD)
 sudo mkdir "$release"
+npm --prefix frontend ci --ignore-scripts --no-audit --no-fund
+npm --prefix frontend run build
 git archive HEAD cupdesk web tests examples contracts requirements.txt requirements.lock deploy | sudo tar -x -C "$release"
+sudo install -d -m 0755 "$release/frontend"
+sudo cp -R frontend/dist "$release/frontend/"
+sudo cp frontend/LICENSE.shadcn-admin frontend/NOTICE.md "$release/frontend/"
 sudo python3.12 -m venv /opt/cupdesk/venv
 sudo /opt/cupdesk/venv/bin/python -m pip install --only-binary=:all: --require-hashes -r "$release/requirements.lock"
 sudo /opt/cupdesk/venv/bin/python -m pip check
@@ -108,6 +115,9 @@ python -m unittest discover -s tests -v
 python -m pip install playwright==1.66.1
 python -m playwright install chromium
 PYTHONPATH=. python tests/browser_smoke.py
+npm --prefix frontend ci --ignore-scripts
+npm --prefix frontend run build
+PYTHONPATH=. python tests/business_browser.py
 ```
 
 更多资料见 [OWASP 会话安全指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[Cloudflare Origin CA](https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/) 和 [Nginx HTTPS 上游与代理配置](https://nginx.org/en/docs/http/ngx_http_proxy_module.html)。

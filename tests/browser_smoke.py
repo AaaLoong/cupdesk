@@ -93,7 +93,7 @@ def exercise(url, password):
         browser.close()
 
 
-def main():
+def main(scenario=exercise, console=None):
     with tempfile.TemporaryDirectory() as path, socket.socket() as sock:
         root = Path(path)
         sock.bind(("127.0.0.1", 0))
@@ -122,7 +122,7 @@ def main():
         password = secrets.token_urlsafe(24)
         Accounts(root).add("testadmin", password, "admin")
         config = uvicorn.Config(
-            create_service(root, origin),
+            create_service(root, origin, console=console),
             ssl_keyfile=str(key),
             ssl_certfile=str(cert),
             log_level="warning",
@@ -137,7 +137,7 @@ def main():
                     break
                 time.sleep(0.05)
             assert server.started
-            exercise(origin, password)
+            scenario(origin, password)
         finally:
             server.should_exit = True
             thread.join(10)

@@ -16,8 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from .accounts import COOKIE, SESSION_SECONDS, Accounts, username
+from .campaigns import install_campaigns
 from .catalog import Catalog, Product
+from .commerce import install_reports
 from .guard import Guard
+from .merch import install_merch
+from .orders import install_orders
 from .rabbitmq import review_queue
 from .server import WEB
 from .workspace import Conflict
@@ -49,6 +53,16 @@ class Password(BaseModel):
 
 
 def allowed(role, method, path):
+    if re.fullmatch(r"/api/(orders|returns)(?:/.*)?", path):
+        if method == "GET" or role == "admin":
+            return True
+        return (role == "reviewer") == path.endswith("/review")
+    if path == "/api/campaigns" or path.startswith("/api/campaigns/"):
+        return method == "GET" or role in ("admin", "operator")
+    if path == "/api/profile" and method == "POST":
+        return role == "admin"
+    if path == "/api/creatives":
+        return role in ("operator", "admin")
     if path == "/api/products" and method != "GET":
         return role == "admin"
     if path.startswith(("/api/users", "/api/audit")):
@@ -67,7 +81,22 @@ def allowed(role, method, path):
     )
 
 
-def create_service(root: Path, origin: str, **options):
+PAGES = {
+    "/",
+    "/content",
+    "/chat",
+    "/ads",
+    "/support",
+    "/analytics",
+    "/products",
+    "/orders",
+    "/returns",
+    "/settings",
+    "/reports",
+}
+
+
+def create_service(root: Path, origin: str, *, console: Path | None = None, **options):
     url = urlsplit(origin)
     if (
         url.scheme != "https"
@@ -106,10 +135,32 @@ def create_service(root: Path, origin: str, **options):
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     compute = asyncio.Semaphore(2)
+    if console is not None:
+        from fastapi.staticfiles import StaticFiles
+
+        if not (console / "index.html").is_file():
+            raise ValueError("未发现前端构建文件，请先运行 npm run build。")
+        app.mount("/assets", StaticFiles(directory=console / "assets"), name="assets")
+
+        from fastapi.responses import HTMLResponse
+
+        template = (console / "index.html").read_text(encoding="utf-8")
+
+        async def console_page(request: Request):
+            return HTMLResponse(template.replace("__CUPDESK_NONCE__", request.state.style_nonce))
+
+        for route in sorted(PAGES | {"/offer/{slug}", "/reply"}):
+            app.add_api_route(route, console_page, methods=["GET"])
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
-        return fail("请检查账号、密码或其他输入内容。", 422)
+        issue = exc.errors()[0]
+        detail = issue.get("ctx", {}).get("error")
+        if isinstance(detail, ValueError):
+            return fail(str(detail), 422)
+        if request.url.path.startswith("/api/public/"):
+            return fail("Bitte prüfen Sie Ihre Eingabe.", 422)
+        return fail("请核对必填内容、格式和数值范围。", 422)
 
     @app.exception_handler(ValueError)
     async def bad(request, exc):
@@ -131,10 +182,28 @@ def create_service(root: Path, origin: str, **options):
         request.state.sku = "CUP-450"
         if path.startswith(("/a2a", "/.well-known/")):
             return fail("未开放此接口。", 404)
-        if path not in {"/login", "/api/login", "/healthz", "/readyz", "/login.js", "/service.css"}:
+        public = re.fullmatch(r"/api/public/(offer/[\w-]{22}(/questions)?|reply)", path)
+        if (
+            console
+            and request.method == "GET"
+            and (
+                path.startswith("/assets/")
+                or path == "/reply"
+                or re.fullmatch(r"/offer/[\w-]{22}", path)
+            )
+        ):
+            public = True
+        if not public and path not in {
+            "/login",
+            "/api/login",
+            "/healthz",
+            "/readyz",
+            "/login.js",
+            "/service.css",
+        }:
             user = accounts.session(request.cookies.get(COOKIE))
             if not user:
-                if path in {"/", "/content", "/chat", "/ads", "/support", "/analytics"}:
+                if path in PAGES:
                     return RedirectResponse("/login", 303)
                 return fail("登录已失效，请重新登录。", 401)
             request.state.user = user
@@ -164,7 +233,9 @@ def create_service(root: Path, origin: str, **options):
     app.add_middleware(Guard, origin=origin, authority=url.netloc)
 
     @app.get("/login")
-    async def signin():
+    async def signin(request: Request):
+        if console:
+            return await console_page(request)
         return FileResponse(WEB / "login.html")
 
     @app.get("/login.js")
@@ -230,6 +301,7 @@ def create_service(root: Path, origin: str, **options):
     @app.post("/api/products", status_code=201)
     async def register(product: Product):
         catalog.add(product)
+        app.state.merch.attach(product.sku)
         return product.model_dump(exclude={"confirm_care"})
 
     @app.get("/api/users")
@@ -265,6 +337,10 @@ def create_service(root: Path, origin: str, **options):
     def audit(before: int = 2**62):
         return {"items": accounts.events(min(before, 2**62))}
 
+    merch = install_merch(app, accounts, catalog)
+    install_campaigns(app, accounts, merch)
+    install_orders(app, accounts, catalog)
+    install_reports(app, accounts)
     app.mount("/", catalog)
     return app
 
@@ -277,6 +353,7 @@ def from_env():
     return create_service(
         Path(data),
         origin,
+        console=Path(os.environ["CUPDESK_CONSOLE"]) if os.getenv("CUPDESK_CONSOLE") else None,
         model=os.getenv("CUPDESK_MODEL") or None,
         router_model=os.getenv("CUPDESK_ROUTER_MODEL") or None,
         embedding_model=os.getenv("CUPDESK_EMBEDDING_MODEL", ""),

@@ -1,5 +1,6 @@
 """生产站点的浏览器边界。分块请求也必须遵守相同上限。"""
 
+import secrets
 import time
 from collections import deque
 from uuid import uuid4
@@ -21,6 +22,8 @@ class Guard:
         headers = Headers(scope=scope)
         request_id = uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
+        style_nonce = secrets.token_urlsafe(24)
+        scope["state"]["style_nonce"] = style_nonce
 
         async def secured(message):
             if message["type"] == "http.response.start":
@@ -32,7 +35,11 @@ class Guard:
                         "X-Content-Type-Options": "nosniff",
                         "Referrer-Policy": "no-referrer",
                         "X-Frame-Options": "DENY",
-                        "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+                        "Content-Security-Policy": (
+                            f"default-src 'self'; style-src 'self' 'nonce-{style_nonce}'; "
+                            "img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; "
+                            "base-uri 'none'; form-action 'self'"
+                        ),
                     }
                 )
             await send(message)

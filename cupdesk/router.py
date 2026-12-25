@@ -74,6 +74,8 @@ def aggregate(state: Turn):
         if row["agent"] == "support":
             context["topic"] = "support"
             context["fact_ids"] = row.get("facts", [])
+            if row.get("order_id"):
+                context["order_id"] = row["order_id"]
     return {
         "summary": "。".join(r["brief"] for r in rows) + "。" if rows else HINT,
         "context": context,
@@ -115,6 +117,30 @@ class Router:
             except (OpenAIError, ValueError, TimeoutError):
                 source = "local_fallback"
         decision = interpret(state["message"], state["previous"], predicted)
+        if getattr(self.workspace, "merch", None):
+            text = state["message"]
+            match = re.search(
+                r"(?:订单(?:编号|号)?|单号|#|Bestellung)\s*[：:#]?\s*([A-Z0-9][A-Z0-9._-]{1,63})",
+                text,
+                re.IGNORECASE,
+            )
+            order = match[1].upper() if match else None
+            if not order and re.search(r"这笔|这单|那单|它的物流|怎么退|能退吗", text):
+                order = state["previous"].get("order_id")
+            if order:
+                decision.update(agents=["support"], question=text, order_id=order)
+            elif re.search(
+                r"销售额|退款额|毛利|营收|净销售|ROAS|销售情况|经营复盘|广告消耗",
+                text,
+                re.IGNORECASE,
+            ):
+                decision["actual"] = True
+                if "analytics" not in decision["agents"]:
+                    decision["agents"].append("analytics")
+            elif not decision["agents"] and self.workspace.merch.question(
+                self.workspace.catalog["product"]["sku"], text
+            ):
+                decision.update(agents=["support"], question=text)
         decision["source"] = source
         return {"route": store.chat_route(state["key"], decision) if store else decision}
 
@@ -181,9 +207,32 @@ class Router:
                 "当前商品支持校对杯身与杯盖的德语清洗说明，请提供相关原文。",
             )
         tone = "compact" if state["route"]["compact"] else "standard"
-        row = await self.ops.revise(
-            CopyRequest(original_de=source, tone=tone), request_id=state["key"]
-        )
+        catalog = getattr(self.workspace, "merch", None)
+        sku = self.workspace.catalog["product"]["sku"]
+        profile = catalog.profile(sku) if catalog else None
+        if (
+            profile
+            and profile["revision"]
+            and not quotes
+            and not re.search(r"校对|spül|spuel|reinig|wasch", text, re.IGNORECASE)
+        ):
+            from .merch import Brief
+
+            channel = "email" if "邮件" in text else "search" if "广告" in text else "store"
+            selected = [
+                f for f in profile["facts"] if any(w in text.casefold() for w in f["terms"])
+            ]
+            brief = Brief(
+                channel=channel,
+                tone=tone,
+                revision=profile["revision"],
+                fact_ids=[f["id"] for f in (selected or profile["facts"])[:6]],
+            )
+            row = catalog.creative(sku, brief, "运营助手", "chat:" + state["key"])
+        else:
+            row = await self.ops.revise(
+                CopyRequest(original_de=source, tone=tone), request_id=state["key"]
+            )
         return result(
             "content",
             "candidate",
@@ -200,7 +249,9 @@ class Router:
             r"(那|那么)?(杯盖|杯身|盖子)(呢|怎么处理)?[?？]?", q
         ):
             q = q.rstrip("?？") + "（清洗方式）"
-        row = await self.ops.ask(q, request_id=state["key"])
+        row = await self.ops.ask(
+            q, request_id=state["key"], order_id=state["route"].get("order_id")
+        )
         draft = row["status"] == "draft"
         return result(
             "support",
@@ -210,6 +261,7 @@ class Router:
             row["ticket_id"],
             facts=row["fact_ids"],
             retrieval=row["retrieval"],
+            order_id=row.get("order_id"),
         )
 
     async def ads(self, state: Turn):
@@ -297,10 +349,35 @@ class Router:
         )
 
     async def analytics(self, state: Turn):
+        if state["route"].get("actual"):
+            from .commerce import operating_window, performance
+
+            sku = self.workspace.catalog["product"]["sku"]
+            data = performance(
+                self.workspace.merch.accounts, sku, *operating_window(state["message"])
+            )
+            m = data["summary"]
+            roas = m["roas"] if m["roas"] is not None else "缺少消耗"
+            margin = (
+                f"€{m['margin_cents'] / 100:.2f}" if m["margin_cents"] is not None else "缺成本"
+            )
+            return result(
+                "analytics",
+                "report",
+                f"{sku} · 净销售额 €{m['net_cents'] / 100:.2f}",
+                f"{data['start']} 至 {data['end']} · {m['orders']} 笔付款订单\n"
+                f"销售 €{m['gross_cents'] / 100:.2f}，已退 €{m['refund_cents'] / 100:.2f}，"
+                f"广告消耗 €{m['spend_cents'] / 100:.2f}，ROAS {roas}，估算贡献 {margin}。",
+                actual=True,
+            )
         report = self.workspace.metrics()
         if report["source"] == "empty":
-            return result("analytics", "clarify", "等待录入周报",
-                          "此商品还没有报表。请先在数据分析页录入两周数据。")
+            return result(
+                "analytics",
+                "clarify",
+                "等待录入周报",
+                "此商品还没有报表。请先在数据分析页录入两周数据。",
+            )
         a, b = report["weeks"]
         status = "示例数据" if report["source"] == "example" else "已保存周报"
         change = report["cvr_pp"]

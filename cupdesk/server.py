@@ -156,6 +156,14 @@ def create_app(
     @app.post("/api/questions")
     async def ask(body: Question, idempotency_key: Annotated[UUID | None, Header()] = None):
         try:
+            if body.order_id:
+                if not hasattr(workspace, "merch"):
+                    raise ValueError("本机单人模式不支持查单。")
+                return await operations.ask(
+                    body.question,
+                    order_id=body.order_id.upper(),
+                    request_id=f"direct:{idempotency_key}" if idempotency_key else None,
+                )
             if idempotency_key:
                 return await operations.ask(body.question, request_id=f"direct:{idempotency_key}")
             return await operations.ask(body.question)
@@ -207,8 +215,15 @@ def create_app(
 
     @app.get("/{asset}")
     async def static(asset: str):
-        if asset not in {"styles.css", "app.css", "app.js", "chat.js", "chat.css",
-                         "service.css", "team.js"}:
+        if asset not in {
+            "styles.css",
+            "app.css",
+            "app.js",
+            "chat.js",
+            "chat.css",
+            "service.css",
+            "team.js",
+        }:
             return JSONResponse({"error": "未找到资源。"}, 404)
         return FileResponse(WEB / asset)
 
