@@ -194,8 +194,9 @@ function Submit({ ctx, submit, build, done, children, disabled = false, danger =
         attempt.current = { busy: true, signature, key: crypto.randomUUID() }
       const row = await ctx.api(path, body, attempt.current.key)
       if (row.valid === false) throw new Error(row.errors.join('；'))
+      // 先完成当前工作区刷新，再路由到详情。迟到的 revision 不能卸载下一步已打开的审批弹窗。
+      await ctx.refresh().catch(() => ctx.notify('记录已保存，刷新失败，请重新加载。', true))
       done(row)
-      Promise.resolve(ctx.refresh()).catch(() => ctx.notify('记录已保存，刷新失败，请重新加载。', true))
     } catch (err) {
       setError(err.message)
     } finally {
